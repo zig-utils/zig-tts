@@ -111,10 +111,13 @@ pub fn synthesizeSegments(
     var nasal_zero = AntiResonator{};
     nasal_zero.set(1050.0, 260.0, sr_f);
     var fric_res = Resonator{};
+    var fric_hi = Resonator{};
+    var breath_res = Resonator{};
+    breath_res.set(1350.0, 620.0, sr_f);
     var prev_rad: f32 = 0.0; // lip radiation differentiator (+6 dB/oct)
     var vibrato_phase: f32 = 0.0;
 
-    for (segments) |seg| {
+    for (segments, 0..) |seg, seg_idx| {
         if (seg.ipa.len == 0) {
             if (seg.pause_after_ms > 0) {
                 const n = @as(usize, @intFromFloat(@as(f32, @floatFromInt(seg.pause_after_ms)) * sr_f / 1000.0));
@@ -213,6 +216,19 @@ pub fn synthesizeSegments(
 
         if (phones.items.len == 0) continue;
 
+        // Subtle natural breath inhalation before subsequent longer clauses (38 ms soft-windowed)
+        if (seg_idx > 0 and phones.items.len >= 4 and params.breathiness >= 0.03) {
+            const breath_n: usize = @intFromFloat(0.038 * sr_f);
+            const breath_amp = math.clamp(params.breathiness * 0.14, 0.004, 0.045);
+            try out.ensureUnusedCapacity(allocator, breath_n);
+            for (0..breath_n) |bi| {
+                const u = @as(f32, @floatFromInt(bi)) / @as(f32, @floatFromInt(breath_n));
+                const env = @sin(math.pi * u);
+                const bn = breath_res.process(src.nextNoise()) * breath_amp * env * env;
+                try out.append(allocator, math.clamp(bn, -0.25, 0.25));
+            }
+        }
+
         // Clause-final lengthening: elongate the final vowel by 1.30x for natural cadence
         var last_vowel_idx: ?usize = null;
         for (phones.items, 0..) |p, pi| {
@@ -279,15 +295,22 @@ pub fn synthesizeSegments(
                 }
                 switch (seg.intonation) {
                     .interrogative => {
-                        if (u_clause > 0.72) f0_mod += 0.28 * params.expressiveness * ((u_clause - 0.72) / 0.28);
+                        if (u_clause > 0.70) {
+                            const t = (u_clause - 0.70) / 0.30;
+                            const s_curve = 0.5 * (1.0 - @cos(math.pi * t));
+                            f0_mod += 0.28 * params.expressiveness * s_curve;
+                        }
                     },
                     .exclamative => {
-                        f0_mod += 0.12 * params.expressiveness * @sin(math.pi * u_clause);
+                        const arc = @sin(math.pi * math.pow(f32, math.clamp(u_clause, 0.0, 1.0), 0.72));
+                        f0_mod += 0.16 * params.expressiveness * arc;
                     },
                     .declarative => {
-                        if (u_clause > 0.85) f0_mod -= 0.10 * ((u_clause - 0.85) / 0.15);
+                        if (u_clause > 0.84) f0_mod -= 0.11 * ((u_clause - 0.84) / 0.16);
                     },
-                    .continuation => {},
+                    .continuation => {
+                        if (u_clause > 0.78) f0_mod += 0.07 * params.expressiveness * ((u_clause - 0.78) / 0.22);
+                    },
                 }
                 const f0_now = math.clamp(f0_base * f0_mod, 48.0, 520.0);
 
@@ -302,6 +325,9 @@ pub fn synthesizeSegments(
                         nasal_zero.set(1050.0 * math.clamp(params.formant_shift, 0.82, 1.25), 250.0, sr_f);
                     }
                     fric_res.set(p.target.fric_hz * bw_shift, p.target.fric_bw, sr_f);
+                    if (p.target.fric_hz >= 4000.0) {
+                        fric_hi.set(@min(p.target.fric_hz * 1.42 * bw_shift, sr_f * 0.44), p.target.fric_bw * 1.35, sr_f);
+                    }
                 }
 
                 // Stop closure -> release burst + voiceless VOT aspiration envelope
@@ -347,8 +373,12 @@ pub fn synthesizeSegments(
                     voiced = voiced * 0.35 + notched * 0.65;
                 }
 
-                // Parallel frication branch
-                const fric = fric_res.process(src.nextNoise()) * af * 0.28;
+                // Parallel frication branch (dual-band shaping on sibilants >= 4 kHz)
+                const f_noise = src.nextNoise();
+                var fric = fric_res.process(f_noise) * af * 0.28;
+                if (p.target.fric_hz >= 4000.0 and af > 0.01) {
+                    fric = fric * 0.78 + fric_hi.process(f_noise) * af * 0.11;
+                }
 
                 // Lip radiation filter (first-order pre-emphasis)
                 const raw = voiced * 0.35 + fric;

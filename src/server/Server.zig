@@ -121,6 +121,21 @@ fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, re
         return;
     }
 
+    if (req.method == .GET and std.mem.startsWith(u8, path, "/api/voices/")) {
+        const rest = path["/api/voices/".len..];
+        if (std.mem.endsWith(u8, rest, "/audition")) {
+            const vid = rest[0 .. rest.len - "/audition".len];
+            handleVoiceAudition(state, vid, res);
+            return;
+        }
+        if (std.mem.endsWith(u8, rest, "/export")) {
+            const vid = rest[0 .. rest.len - "/export".len];
+            const want_json = std.mem.indexOf(u8, req.target, "format=json") != null;
+            handleVoiceExportPreset(state, vid, want_json, res);
+            return;
+        }
+    }
+
     if (req.method == .POST and std.mem.eql(u8, path, "/v1/audio/speech")) {
         handleOpenAiSpeech(state, req, res);
         return;
@@ -264,12 +279,21 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
         writeError(res, 400, "Unsupported response_format (supported: wav, flac, adpcm, pcm)");
         return;
     };
-    const speed: f32 = if (obj.get("speed")) |sv| switch (sv) {
+    var speed: f32 = if (obj.get("speed")) |sv| switch (sv) {
         .float => |f| @floatCast(f),
         .integer => |n| @floatFromInt(n),
         else => 0.0,
     } else 0.0;
-    const style: ?[]const u8 = if (obj.get("style")) |sv| (if (sv == .string) sv.string else null) else null;
+    var style: ?[]const u8 = if (obj.get("style")) |sv| (if (sv == .string) sv.string else null) else null;
+    var pitch_st: f32 = 0.0;
+    if (obj.get("instructions")) |iv| {
+        if (iv == .string and iv.string.len > 0) {
+            const parsed_inst = parseInstructions(iv.string);
+            if (style == null) style = parsed_inst.style;
+            if (speed == 0.0 and parsed_inst.speed > 0.0) speed = parsed_inst.speed;
+            pitch_st += parsed_inst.pitch_st;
+        }
+    }
     const want_stream = if (obj.get("stream")) |sv| (sv == .bool and sv.bool) else false;
 
     var v = resolveVoiceSpec(state, voice_id) catch {
@@ -294,7 +318,7 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
         };
         var sc = StreamCollector{ .allocator = state.allocator };
         defer sc.pcm.deinit(state.allocator);
-        _ = state.engine.synthesizeStream(&v, input_v.string, .{ .speed = speed, .style = style }, @ptrCast(&sc), StreamCollector.onChunk) catch {
+        _ = state.engine.synthesizeStream(&v, input_v.string, .{ .speed = speed, .style = style, .pitch_semitones = pitch_st }, @ptrCast(&sc), StreamCollector.onChunk) catch {
             writeError(res, 500, "Streaming synthesis failed");
             return;
         };
@@ -314,7 +338,7 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
         return;
     }
 
-    var audio_res = state.engine.synthesize(&v, input_v.string, .{ .speed = speed, .style = style }) catch {
+    var audio_res = state.engine.synthesize(&v, input_v.string, .{ .speed = speed, .style = style, .pitch_semitones = pitch_st }) catch {
         writeError(res, 500, "Synthesis failed");
         return;
     };
@@ -537,6 +561,114 @@ fn handleDialogue(state: *AppState, req: *const http.Request, res: *http.Respons
     res.status = 200;
     res.content_type = "audio/wav";
     res.writeBody(wav) catch {};
+}
+
+const InstructionOverrides = struct {
+    style: ?[]const u8 = null,
+    speed: f32 = 0.0,
+    pitch_st: f32 = 0.0,
+};
+
+fn parseInstructions(text: []const u8) InstructionOverrides {
+    var out: InstructionOverrides = .{};
+    var lower_buf: [256]u8 = undefined;
+    const n = @min(text.len, lower_buf.len);
+    for (0..n) |i| lower_buf[i] = std.ascii.toLower(text[i]);
+    const s = lower_buf[0..n];
+    if (std.mem.indexOf(u8, s, "whisper") != null or std.mem.indexOf(u8, s, "quiet") != null) {
+        out.style = "whisper";
+        out.speed = 0.90;
+    } else if (std.mem.indexOf(u8, s, "urgent") != null or std.mem.indexOf(u8, s, "alarm") != null) {
+        out.style = "urgent";
+        out.speed = 1.12;
+    } else if (std.mem.indexOf(u8, s, "command") != null or std.mem.indexOf(u8, s, "authorit") != null) {
+        out.style = "commanding";
+    } else if (std.mem.indexOf(u8, s, "cheer") != null or std.mem.indexOf(u8, s, "celebrat") != null or std.mem.indexOf(u8, s, "excit") != null) {
+        out.style = "celebrating";
+        out.pitch_st = 0.8;
+    } else if (std.mem.indexOf(u8, s, "solemn") != null or std.mem.indexOf(u8, s, "sad") != null or std.mem.indexOf(u8, s, "grav") != null) {
+        out.style = "solemn";
+        out.speed = 0.88;
+        out.pitch_st = -1.0;
+    }
+    if (std.mem.indexOf(u8, s, "fast") != null or std.mem.indexOf(u8, s, "quick") != null) out.speed = 1.18;
+    if (std.mem.indexOf(u8, s, "slow") != null or std.mem.indexOf(u8, s, "deliberate") != null) out.speed = 0.84;
+    if (std.mem.indexOf(u8, s, "deep") != null or std.mem.indexOf(u8, s, "low") != null) out.pitch_st -= 1.5;
+    if (std.mem.indexOf(u8, s, "high") != null or std.mem.indexOf(u8, s, "bright") != null) out.pitch_st += 1.5;
+    return out;
+}
+
+fn handleVoiceAudition(state: *AppState, voice_id: []const u8, res: *http.Response) void {
+    var v = resolveVoiceSpec(state, voice_id) catch {
+        writeError(res, 404, "Unknown voice preset");
+        return;
+    };
+    defer v.deinit(state.allocator);
+
+    const line = switch (v.locale) {
+        .de => std.fmt.allocPrint(res.gpa, "Hallo! Ich bin {s}, bereit fuer euer Projekt.", .{v.name}) catch return,
+        .fr => std.fmt.allocPrint(res.gpa, "Bonjour! Je suis {s}, pret pour votre projet.", .{v.name}) catch return,
+        else => std.fmt.allocPrint(res.gpa, "Greetings! This is {s}, ready to voice your world.", .{v.name}) catch return,
+    };
+
+    var audio_res = state.engine.synthesize(&v, line, .{}) catch {
+        writeError(res, 500, "Audition synthesis failed");
+        return;
+    };
+    defer audio_res.deinit(state.allocator);
+    _ = state.synth_total.fetchAdd(1, .monotonic);
+    _ = state.audio_ms_total.fetchAdd(@intCast(@as(u64, audio_res.samples.len) * 1000 / @max(audio_res.sample_rate, 1)), .monotonic);
+
+    const wav = audio_res.encode(state.allocator, .wav_s16) catch {
+        writeError(res, 500, "WAV encode failed");
+        return;
+    };
+    defer state.allocator.free(wav);
+
+    if (std.fmt.allocPrint(res.gpa, "X-TTS-LUFS: {d:.1}", .{audio_res.lufs})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    if (std.fmt.allocPrint(res.gpa, "X-TTS-IPA: {s}", .{audio_res.ipa})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    res.status = 200;
+    res.content_type = "audio/wav";
+    res.writeBody(wav) catch {};
+}
+
+fn handleVoiceExportPreset(state: *AppState, voice_id: []const u8, want_json: bool, res: *http.Response) void {
+    var v = resolveVoiceSpec(state, voice_id) catch {
+        writeError(res, 404, "Unknown voice preset");
+        return;
+    };
+    defer v.deinit(state.allocator);
+
+    if (want_json) {
+        const json = tts.voice.pack.writeVoiceJson(state.allocator, &v) catch {
+            writeError(res, 500, "Failed to serialize .voice.json");
+            return;
+        };
+        defer state.allocator.free(json);
+        if (std.fmt.allocPrint(res.gpa, "Content-Disposition: attachment; filename=\"{s}.voice.json\"", .{v.id})) |hdr| {
+            res.addHeader(hdr) catch {};
+        } else |_| {}
+        res.status = 200;
+        res.content_type = "application/json; charset=utf-8";
+        res.writeBody(json) catch {};
+        return;
+    }
+
+    const packed_bytes = tts.voice.pack.writeZvoice(state.allocator, &v) catch {
+        writeError(res, 500, "Failed to pack .zvoice");
+        return;
+    };
+    defer state.allocator.free(packed_bytes);
+    if (std.fmt.allocPrint(res.gpa, "Content-Disposition: attachment; filename=\"{s}.zvoice\"", .{v.id})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    res.status = 200;
+    res.content_type = "application/octet-stream";
+    res.writeBody(packed_bytes) catch {};
 }
 
 fn writeError(res: *http.Response, status: u16, msg: []const u8) void {

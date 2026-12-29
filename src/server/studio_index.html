@@ -104,6 +104,8 @@
         <button id="btnPlayA" class="secondary" disabled>Play A</button>
         <button id="btnExportJson" class="secondary">.voice.json</button>
         <button id="btnExportPack" class="secondary">.zvoice Pack</button>
+        <button id="btnCopyCurl" class="chip">Copy curl</button>
+        <button id="btnCopyBun" class="chip">Copy Bun FFI</button>
         <span id="status" style="color:var(--muted);font-size:12px;"></span>
       </div>
       <canvas id="wave" width="700" height="64"></canvas>
@@ -379,6 +381,23 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
       const res = await fetch('/api/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(currentRecipe()) });
       const blob = await res.blob();
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${activeId}.zvoice`; a.click();
+    };
+    async function copySnippet(text, label) {
+      try {
+        await navigator.clipboard.writeText(text);
+        $('status').textContent = `Copied ${label} snippet!`;
+      } catch {
+        $('status').textContent = 'Clipboard unavailable';
+      }
+    }
+    $('btnCopyCurl').onclick = () => {
+      const payload = JSON.stringify({ model: 'kokoro-82m', voice: activeId, input: $('auditionText').value, speed: +$('sRate').value, response_format: 'wav' });
+      copySnippet(`curl -s -X POST ${location.origin}/v1/audio/speech -H "Content-Type: application/json" -d '${payload.replace(/'/g, "'\\''")}' -o speech.wav`, 'curl');
+    };
+    $('btnCopyBun').onclick = () => {
+      const text = JSON.stringify($('auditionText').value);
+      const code = `import { TtsEngine } from 'zig-tts'\nusing engine = TtsEngine.create()\nusing voice = engine.loadPreset(${JSON.stringify(activeId)})\nusing audio = engine.synthesize(voice, ${text}, { speed: ${+$('sRate').value}, pitchSemitones: ${+$('sPitch').value} })\nawait Bun.write('speech.wav', audio.encode('wav'))\n`;
+      copySnippet(code, 'Bun FFI');
     };
 
     async function cloneArrayBuffer(buf) {
