@@ -828,7 +828,21 @@ pub const ZlexReader = struct {
         const table_off = std.mem.readInt(u64, bytes[24..32], .little);
         const str_off = std.mem.readInt(u64, bytes[32..40], .little);
         const table_bytes = @as(u64, count) * rec_size;
-        return table_off >= header_size and table_off + table_bytes <= str_off and str_off <= bytes.len;
+        return table_off >= header_size and
+            str_off <= bytes.len and
+            table_off <= str_off and
+            table_bytes <= str_off - table_off;
+    }
+
+    pub fn entryCount(bytes: []const u8) ?u32 {
+        if (!validate(bytes)) return null;
+        return std.mem.readInt(u32, bytes[16..20], .little);
+    }
+
+    pub fn locale(bytes: []const u8) ?Locale {
+        if (!validate(bytes)) return null;
+        const raw = std.mem.sliceTo(bytes[8..16], 0);
+        return Locale.parse(raw);
     }
 
     pub fn lookup(bytes: []const u8, lower_key: []const u8) ?[]const u8 {
@@ -840,9 +854,13 @@ pub const ZlexReader = struct {
     pub fn lookupUnchecked(bytes: []const u8, lower_key: []const u8) ?[]const u8 {
         if (bytes.len < header_size) return null;
         const count: usize = std.mem.readInt(u32, bytes[16..20], .little);
-        const table_off: usize = @intCast(std.mem.readInt(u64, bytes[24..32], .little));
-        const str_off: usize = @intCast(std.mem.readInt(u64, bytes[32..40], .little));
-        if (count == 0 or table_off < header_size or str_off > bytes.len or table_off + count * rec_size > str_off) return null;
+        const table_off_u64 = std.mem.readInt(u64, bytes[24..32], .little);
+        const str_off_u64 = std.mem.readInt(u64, bytes[32..40], .little);
+        if (count == 0 or table_off_u64 < header_size or str_off_u64 > bytes.len or table_off_u64 > str_off_u64) return null;
+        const table_off: usize = @intCast(table_off_u64);
+        const str_off: usize = @intCast(str_off_u64);
+        if (@as(u64, count) * rec_size > str_off_u64 - table_off_u64) return null;
+        const str_len = bytes.len - str_off;
 
         var lo: usize = 0;
         var hi: usize = count;
@@ -853,7 +871,8 @@ pub const ZlexReader = struct {
             const k_len: usize = std.mem.readInt(u16, rec[4..6], .little);
             const ipa_len: usize = std.mem.readInt(u16, rec[6..8], .little);
             const ipa_off: usize = std.mem.readInt(u32, rec[8..12], .little);
-            if (str_off + k_off + k_len > bytes.len or str_off + ipa_off + ipa_len > bytes.len) return null;
+            if (k_off > str_len or k_len > str_len - k_off) return null;
+            if (ipa_off > str_len or ipa_len > str_len - ipa_off) return null;
             const k = bytes[str_off + k_off .. str_off + k_off + k_len];
             switch (std.mem.order(u8, lower_key, k)) {
                 .eq => return bytes[str_off + ipa_off .. str_off + ipa_off + ipa_len],
@@ -864,7 +883,7 @@ pub const ZlexReader = struct {
         return null;
     }
 
-    pub fn build(allocator: std.mem.Allocator, locale: Locale, entries: []const Entry) ![]u8 {
+    pub fn build(allocator: std.mem.Allocator, loc: Locale, entries: []const Entry) ![]u8 {
         const sorted = try allocator.dupe(Entry, entries);
         defer allocator.free(sorted);
         std.mem.sort(Entry, sorted, {}, struct {
@@ -872,13 +891,24 @@ pub const ZlexReader = struct {
                 return std.mem.lessThan(u8, a.word, b.word);
             }
         }.lt);
+        // Deduplicate identical keys in place (last write wins) for clean binary search
+        var unique_len: usize = 0;
+        for (sorted) |e| {
+            if (unique_len > 0 and std.mem.eql(u8, sorted[unique_len - 1].word, e.word)) {
+                sorted[unique_len - 1] = e;
+            } else {
+                sorted[unique_len] = e;
+                unique_len += 1;
+            }
+        }
+        const unique = sorted[0..unique_len];
 
         var strings: std.ArrayList(u8) = .empty;
         defer strings.deinit(allocator);
-        var recs = try allocator.alloc([rec_size]u8, sorted.len);
+        var recs = try allocator.alloc([rec_size]u8, unique.len);
         defer allocator.free(recs);
 
-        for (sorted, 0..) |e, i| {
+        for (unique, 0..) |e, i| {
             const k_off: u32 = @intCast(strings.items.len);
             try strings.appendSlice(allocator, e.word);
             const ipa_off: u32 = @intCast(strings.items.len);
@@ -890,15 +920,15 @@ pub const ZlexReader = struct {
         }
 
         const table_off: usize = header_size;
-        const str_off: usize = table_off + sorted.len * rec_size;
+        const str_off: usize = table_off + unique.len * rec_size;
         const total: usize = str_off + strings.items.len;
         const out = try allocator.alloc(u8, total);
         @memset(out[0..header_size], 0);
         @memcpy(out[0..4], &ZLEX_MAGIC);
         std.mem.writeInt(u16, out[4..6], 1, .little);
-        const loc_s = locale.code();
+        const loc_s = loc.code();
         @memcpy(out[8 .. 8 + loc_s.len], loc_s);
-        std.mem.writeInt(u32, out[16..20], @intCast(sorted.len), .little);
+        std.mem.writeInt(u32, out[16..20], @intCast(unique.len), .little);
         std.mem.writeInt(u64, out[24..32], table_off, .little);
         std.mem.writeInt(u64, out[32..40], str_off, .little);
         for (recs, 0..) |r, i| @memcpy(out[table_off + i * rec_size ..][0..rec_size], &r);
@@ -915,9 +945,12 @@ test "ZlexReader build and binary-search lookup round-trip" {
         .{ .word = "zephyr", .ipa = "ˈzɛfəɹ" },
         .{ .word = "amphora", .ipa = "ˈæmfəɹə" },
         .{ .word = "latium", .ipa = "ˈleɪʃəm" },
+        .{ .word = "zephyr", .ipa = "ˈzɛfəɹ" },
     });
     defer a.free(blob);
     try std.testing.expect(ZlexReader.validate(blob));
+    try std.testing.expectEqual(@as(?u32, 3), ZlexReader.entryCount(blob));
+    try std.testing.expectEqual(@as(?Locale, .en), ZlexReader.locale(blob));
     try std.testing.expectEqualStrings("ˈleɪʃəm", ZlexReader.lookup(blob, "latium").?);
     try std.testing.expectEqualStrings("ˈæmfəɹə", ZlexReader.lookup(blob, "amphora").?);
     try std.testing.expect(ZlexReader.lookup(blob, "missing") == null);
