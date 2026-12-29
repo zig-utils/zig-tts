@@ -19,6 +19,7 @@ pub const AppState = struct {
     allocator: std.mem.Allocator,
     engine: *const tts.TtsEngine,
     opts: ServerOptions,
+    started_at: std.Io.Timestamp,
     requests_total: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
     synth_total: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
     audio_ms_total: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
@@ -31,7 +32,13 @@ pub const ServerHandle = struct {
     pub fn start(allocator: std.mem.Allocator, engine: *const tts.TtsEngine, opts: ServerOptions) !ServerHandle {
         const state = try allocator.create(AppState);
         errdefer allocator.destroy(state);
-        state.* = .{ .allocator = allocator, .engine = engine, .opts = opts };
+        const clock_io = std.Io.Threaded.global_single_threaded.io();
+        state.* = .{
+            .allocator = allocator,
+            .engine = engine,
+            .opts = opts,
+            .started_at = std.Io.Clock.awake.now(clock_io),
+        };
 
         const srv = try allocator.create(http.Server);
         errdefer allocator.destroy(srv);
@@ -68,28 +75,35 @@ fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, re
     res.addHeader("Access-Control-Allow-Origin: *") catch {};
     res.addHeader("Access-Control-Allow-Methods: GET, POST, OPTIONS") catch {};
     res.addHeader("Access-Control-Allow-Headers: Content-Type, Authorization") catch {};
-    res.addHeader("Access-Control-Expose-Headers: X-TTS-LUFS, X-TTS-IPA, X-TTS-RTF, X-TTS-True-Peak-dB, X-TTS-Stream-Clauses, X-TTS-Dialogue-Turns, X-TTS-Clone-F0, X-TTS-Clone-Duration, Content-Disposition") catch {};
+    res.addHeader("Access-Control-Expose-Headers: X-TTS-LUFS, X-TTS-IPA, X-TTS-RTF, X-TTS-True-Peak-dB, X-TTS-Engine, X-TTS-Sample-Rate, X-TTS-Stream-Clauses, X-TTS-Dialogue-Turns, X-TTS-Clone-F0, X-TTS-Clone-Duration, Content-Disposition") catch {};
 
     if (req.method == .OPTIONS) {
         res.status = 204;
         return;
     }
 
-    if (req.method == .GET and std.mem.eql(u8, path, "/health")) {
+    if (std.mem.eql(u8, path, "/health")) {
+        if (req.method != .GET) return writeMethodNotAllowed(res, "GET, OPTIONS");
         res.status = 200;
         res.content_type = "application/json; charset=utf-8";
         res.writeBody("{\"status\":\"ok\",\"service\":\"zig-tts\"}\n") catch {};
         return;
     }
 
-    if (req.method == .GET and std.mem.eql(u8, path, "/api/metrics")) {
+    if (std.mem.eql(u8, path, "/api/metrics")) {
+        if (req.method != .GET) return writeMethodNotAllowed(res, "GET, OPTIONS");
         const reqs = state.requests_total.load(.monotonic);
         const synths = state.synth_total.load(.monotonic);
         const ms = state.audio_ms_total.load(.monotonic);
-        const body = std.fmt.allocPrint(res.gpa, "{{\"requests\":{d},\"syntheses\":{d},\"audio_seconds\":{d:.2}}}\n", .{
+        const clock_io = std.Io.Threaded.global_single_threaded.io();
+        const up_ns = state.started_at.durationTo(std.Io.Clock.awake.now(clock_io)).nanoseconds;
+        const up_sec: f64 = if (up_ns > 0) @as(f64, @floatFromInt(up_ns)) / 1_000_000_000.0 else 0.0;
+        const body = std.fmt.allocPrint(res.gpa, "{{\"requests\":{d},\"syntheses\":{d},\"audio_seconds\":{d:.2},\"uptime_seconds\":{d:.1},\"presets\":{d}}}\n", .{
             reqs,
             synths,
             @as(f64, @floatFromInt(ms)) / 1000.0,
+            up_sec,
+            tts.voice.presets.builtin_presets.len,
         }) catch return;
         res.status = 200;
         res.content_type = "application/json; charset=utf-8";
@@ -97,26 +111,44 @@ fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, re
         return;
     }
 
-    if (req.method == .POST and std.mem.eql(u8, path, "/api/phonemize")) {
+    if (std.mem.eql(u8, path, "/api/aliases")) {
+        if (req.method != .GET) return writeMethodNotAllowed(res, "GET, OPTIONS");
+        res.status = 200;
+        res.content_type = "application/json; charset=utf-8";
+        res.writeBody("{\"alloy\":\"hero_female\",\"echo\":\"hero_male\",\"fable\":\"narrator\",\"onyx\":\"commander\",\"nova\":\"announcer\",\"shimmer\":\"ethereal_oracle\",\"ash\":\"elder_sage\",\"coral\":\"merchant\",\"sage\":\"scholar\"}\n") catch {};
+        return;
+    }
+
+    if (std.mem.eql(u8, path, "/api/phonemize")) {
+        if (req.method != .POST) return writeMethodNotAllowed(res, "POST, OPTIONS");
         handlePhonemize(state, req, res);
         return;
     }
 
-    if (req.method == .GET and std.mem.eql(u8, path, "/") and state.opts.studio_enabled) {
+    if (std.mem.eql(u8, path, "/api/voice/validate")) {
+        if (req.method != .POST) return writeMethodNotAllowed(res, "POST, OPTIONS");
+        handleVoiceValidate(state, req, res);
+        return;
+    }
+
+    if (std.mem.eql(u8, path, "/") and state.opts.studio_enabled) {
+        if (req.method != .GET) return writeMethodNotAllowed(res, "GET, OPTIONS");
         res.status = 200;
         res.content_type = "text/html; charset=utf-8";
         res.writeBody(studio_html) catch {};
         return;
     }
 
-    if (req.method == .GET and std.mem.eql(u8, path, "/v1/models")) {
+    if (std.mem.eql(u8, path, "/v1/models")) {
+        if (req.method != .GET) return writeMethodNotAllowed(res, "GET, OPTIONS");
         res.status = 200;
         res.content_type = "application/json; charset=utf-8";
         res.writeBody("{\"object\":\"list\",\"data\":[{\"id\":\"kokoro-82m\",\"object\":\"model\"},{\"id\":\"vits-piper\",\"object\":\"model\"},{\"id\":\"formant-builtin\",\"object\":\"model\"}]}\n") catch {};
         return;
     }
 
-    if (req.method == .GET and (std.mem.eql(u8, path, "/v1/audio/voices") or std.mem.eql(u8, path, "/api/voices"))) {
+    if (std.mem.eql(u8, path, "/v1/audio/voices") or std.mem.eql(u8, path, "/api/voices")) {
+        if (req.method != .GET) return writeMethodNotAllowed(res, "GET, OPTIONS");
         handleListVoices(req, res);
         return;
     }
@@ -140,32 +172,38 @@ fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, re
         }
     }
 
-    if (req.method == .POST and std.mem.eql(u8, path, "/v1/audio/speech")) {
+    if (std.mem.eql(u8, path, "/v1/audio/speech")) {
+        if (req.method != .POST) return writeMethodNotAllowed(res, "POST, OPTIONS");
         handleOpenAiSpeech(state, req, res);
         return;
     }
 
-    if (req.method == .POST and std.mem.eql(u8, path, "/api/preview")) {
+    if (std.mem.eql(u8, path, "/api/preview")) {
+        if (req.method != .POST) return writeMethodNotAllowed(res, "POST, OPTIONS");
         handleStudioPreview(state, req, res);
         return;
     }
 
-    if (req.method == .POST and std.mem.eql(u8, path, "/api/export")) {
+    if (std.mem.eql(u8, path, "/api/export")) {
+        if (req.method != .POST) return writeMethodNotAllowed(res, "POST, OPTIONS");
         handleStudioExport(state, req, res);
         return;
     }
 
-    if (req.method == .POST and std.mem.eql(u8, path, "/api/clone")) {
+    if (std.mem.eql(u8, path, "/api/clone")) {
+        if (req.method != .POST) return writeMethodNotAllowed(res, "POST, OPTIONS");
         handleStudioClone(state, req, res);
         return;
     }
 
-    if (req.method == .POST and std.mem.eql(u8, path, "/api/blend")) {
+    if (std.mem.eql(u8, path, "/api/blend")) {
+        if (req.method != .POST) return writeMethodNotAllowed(res, "POST, OPTIONS");
         handleStudioBlend(state, req, res);
         return;
     }
 
-    if (req.method == .POST and std.mem.eql(u8, path, "/api/dialogue")) {
+    if (std.mem.eql(u8, path, "/api/dialogue")) {
+        if (req.method != .POST) return writeMethodNotAllowed(res, "POST, OPTIONS");
         handleDialogue(state, req, res);
         return;
     }
@@ -317,9 +355,15 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
     const voice_id = if (obj.get("voice")) |vv| (if (vv == .string) vv.string else "narrator") else "narrator";
     const fmt_s = if (obj.get("response_format")) |fv| (if (fv == .string) fv.string else "wav") else "wav";
     const fmt = tts.OutputFormat.parse(fmt_s) catch {
-        writeError(res, 400, "Unsupported response_format (supported: wav, wav_f32, flac, adpcm, pcm, pcm_f32)");
+        writeError(res, 400, "Unsupported response_format (supported: wav, wav_f32, flac, aiff, adpcm, pcm, pcm_f32)");
         return;
     };
+    const eng_pref: tts.voice.Voice.EnginePreference = if (obj.get("model")) |mv| (if (mv == .string) blk: {
+        if (containsIgnoreCase(mv.string, "formant")) break :blk .formant;
+        if (containsIgnoreCase(mv.string, "kokoro")) break :blk .kokoro;
+        if (containsIgnoreCase(mv.string, "vits") or containsIgnoreCase(mv.string, "piper")) break :blk .vits;
+        break :blk .auto;
+    } else .auto) else .auto;
     const locale_opt: ?tts.Locale = if (obj.get("locale")) |lv| (if (lv == .string) tts.Locale.parse(lv.string) else null) else null;
     const sample_rate: u32 = if (obj.get("sample_rate")) |srv| (if (srv == .integer and srv.integer >= 8000 and srv.integer <= 192000) @intCast(srv.integer) else 0) else 0;
     const seed: u64 = if (obj.get("seed")) |sv| (if (sv == .integer and sv.integer > 0) @intCast(sv.integer) else 1) else 1;
@@ -352,6 +396,7 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
     defer v.deinit(state.allocator);
 
     const synth_opts = tts.SynthOptions{
+        .engine = eng_pref,
         .locale = locale_opt,
         .speed = speed,
         .style = style,
@@ -500,7 +545,7 @@ fn handleStudioClone(state: *AppState, req: *const http.Request, res: *http.Resp
         .id = "custom.studio_clone",
         .refine_steps = 15,
     }) catch {
-        writeError(res, 400, "Provide a valid WAV recording (>= 1s of speech)");
+        writeError(res, 400, "Provide a valid WAV, FLAC, MP3, OGG, or AIFF recording (>= 1s of speech)");
         return;
     };
     defer cloned.voice.deinit(state.allocator);
@@ -768,6 +813,30 @@ fn handleVoiceExportPreset(state: *AppState, voice_id: []const u8, want_json: bo
     res.writeBody(packed_bytes) catch {};
 }
 
+fn handleVoiceValidate(state: *AppState, req: *const http.Request, res: *http.Response) void {
+    var v = tts.voice.pack.loadFromBytes(state.allocator, req.body) catch {
+        writeError(res, 400, "Invalid .voice.json or corrupt .zvoice pack");
+        return;
+    };
+    defer v.deinit(state.allocator);
+
+    const canonical = tts.voice.pack.writeVoiceJson(state.allocator, &v) catch {
+        writeError(res, 500, "Serialization failed");
+        return;
+    };
+    defer state.allocator.free(canonical);
+    res.status = 200;
+    res.content_type = "application/json; charset=utf-8";
+    res.writeBody(canonical) catch {};
+}
+
+fn writeMethodNotAllowed(res: *http.Response, allow: []const u8) void {
+    if (std.fmt.allocPrint(res.gpa, "Allow: {s}", .{allow})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    writeError(res, 405, "Method not allowed");
+}
+
 fn addAudioHeaders(res: *http.Response, audio_res: *const tts.AudioResult) void {
     if (std.fmt.allocPrint(res.gpa, "X-TTS-LUFS: {d:.1}", .{audio_res.lufs})) |hdr| {
         res.addHeader(hdr) catch {};
@@ -776,6 +845,12 @@ fn addAudioHeaders(res: *http.Response, audio_res: *const tts.AudioResult) void 
         res.addHeader(hdr) catch {};
     } else |_| {}
     if (std.fmt.allocPrint(res.gpa, "X-TTS-RTF: {d:.4}", .{audio_res.rtf})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    if (std.fmt.allocPrint(res.gpa, "X-TTS-Engine: {s}", .{@tagName(audio_res.engine_used)})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    if (std.fmt.allocPrint(res.gpa, "X-TTS-Sample-Rate: {d}", .{audio_res.sample_rate})) |hdr| {
         res.addHeader(hdr) catch {};
     } else |_| {}
     if (sanitizeHeaderValue(res.gpa, audio_res.ipa)) |safe_ipa| {
