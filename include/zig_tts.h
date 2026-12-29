@@ -161,6 +161,8 @@ ztts_status_t ztts_render_dialogue_srt_v1(
 ztts_status_t ztts_voice_to_json_v1(const ztts_voice_t *voice, uint8_t **out_json, size_t *out_len);
 ztts_status_t ztts_voice_pack_v1(const ztts_voice_t *voice, uint8_t **out_bytes, size_t *out_len);
 float ztts_voice_similarity_v1(const ztts_voice_t *voice_a, const ztts_voice_t *voice_b);
+size_t ztts_voice_style_count_v1(const ztts_voice_t *voice);
+ztts_status_t ztts_voice_style_name_v1(const ztts_voice_t *voice, size_t index, uint8_t **out_name, size_t *out_len);
 void ztts_voice_destroy_v1(ztts_voice_t *voice);
 
 ztts_status_t ztts_synthesize_v1(

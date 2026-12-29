@@ -63,6 +63,11 @@ int main(void) {
   if (ztts_audio_rtf_v1(audio) < 0.0) return 16;
   if (ztts_audio_engine_v1(audio) != ZTTS_ENGINE_FORMANT) return 18;
   if (ztts_voice_similarity_v1(jupiter, jupiter) < 0.99f) return 19;
+  if (ztts_voice_style_count_v1(jupiter) == 0) return 27;
+  uint8_t *st_name = NULL;
+  size_t st_len = 0;
+  if (ztts_voice_style_name_v1(jupiter, 0, &st_name, &st_len) != ZTTS_OK || !st_name || st_len == 0) return 28;
+  ztts_bytes_free_v1(st_name, st_len);
 
   uint8_t *aiff = NULL;
   size_t aiff_len = 0;

@@ -111,13 +111,15 @@ describe('zig-tts Bun FFI', () => {
     const aiff = refAudio.encode('aiff')
     expect(new TextDecoder().decode(aiff.slice(0, 4))).toBe('FORM')
 
-    // Utility exports: resolveAlias, stripMarkup, analyzePcm
+    // Utility exports: resolveAlias, stripMarkup, analyzePcm, listStyles, audio.analyze
     expect(resolveAlias('verse')).toBe('royal_herald')
     expect(stripMarkup('<speak>Hail [Q\'nqüra](/kənˈkjʊəɹə/)!<break strength="strong"/></speak>')).toBe("Hail Q'nqüra!")
-    const stats = analyzePcm(refAudio.samples(), refAudio.sampleRate)
+    expect(onyx.listStyles().length).toBeGreaterThan(0)
+    const stats = refAudio.analyze()
     expect(stats.durationSeconds).toBeGreaterThan(1.0)
     expect(stats.peakDb).toBeLessThanOrEqual(-0.5)
     expect(stats.clippedSamples).toBe(0)
+    expect(analyzePcm(refAudio.samples(), refAudio.sampleRate).rmsDb).toBeCloseTo(stats.rmsDb, 3)
     void shimmer
   })
 })

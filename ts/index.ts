@@ -63,6 +63,8 @@ const symbols = {
   ztts_voice_to_json_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_pack_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_similarity_v1: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.f32 },
+  ztts_voice_style_count_v1: { args: [FFIType.ptr], returns: FFIType.u64 },
+  ztts_voice_style_name_v1: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_destroy_v1: { args: [FFIType.ptr], returns: FFIType.void },
   ztts_synthesize_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_synthesize_stream_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
@@ -305,6 +307,21 @@ export class Voice {
   similarityTo(other: Voice): number {
     return lib.symbols.ztts_voice_similarity_v1(this.#handle, other.handle)
   }
+  listStyles(): string[] {
+    const count = Number(lib.symbols.ztts_voice_style_count_v1(this.#handle))
+    const out: string[] = []
+    for (let i = 0; i < count; i++) {
+      const rc = lib.symbols.ztts_voice_style_name_v1(this.#handle, i, ptr(outPtr), ptr(outLen))
+      if (rc !== 0) throw new TtsError(rc, lastError())
+      const p = Number(outPtr[0]!)
+      const len = Number(outLen[0]!)
+      if (p && len > 0) {
+        out.push(new TextDecoder().decode(new Uint8Array(toArrayBuffer(p, 0, len))))
+        lib.symbols.ztts_bytes_free_v1(p, len)
+      }
+    }
+    return out
+  }
   dispose(): void {
     if (this.#handle) {
       lib.symbols.ztts_voice_destroy_v1(this.#handle)
@@ -351,6 +368,9 @@ export class SynthesizedAudio {
     const len = Number(outLen[0]!)
     if (!p || len === 0) return new Float32Array(0)
     return new Float32Array(toArrayBuffer(p, 0, len * 4)).slice()
+  }
+  analyze(): AudioStats {
+    return analyzePcm(this.samples(), this.sampleRate)
   }
   encode(format: AudioFormatName = 'wav'): Uint8Array {
     const rc = lib.symbols.ztts_audio_encode_v1(this.#handle, Format[format], ptr(outPtr), ptr(outLen))

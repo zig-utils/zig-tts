@@ -491,6 +491,29 @@ export fn ztts_voice_similarity_v1(voice_a: ?*const VoiceHandle, voice_b: ?*cons
     return tts.voice.blend.cosineSimilarity(sa, sb);
 }
 
+export fn ztts_voice_style_count_v1(voice: ?*const VoiceHandle) usize {
+    const vh = voice orelse return 0;
+    return vh.voice.styles.len;
+}
+
+export fn ztts_voice_style_name_v1(
+    voice: ?*const VoiceHandle,
+    index: usize,
+    out_name: ?*?[*]u8,
+    out_len: ?*usize,
+) Status {
+    const vh = voice orelse return .invalid_argument;
+    const on = out_name orelse return .invalid_argument;
+    const ol = out_len orelse return .invalid_argument;
+    on.* = null;
+    ol.* = 0;
+    if (index >= vh.voice.styles.len) return .invalid_argument;
+    const dup = cAlloc().dupe(u8, vh.voice.styles[index].name) catch return .out_of_memory;
+    on.* = dup.ptr;
+    ol.* = dup.len;
+    return .ok;
+}
+
 export fn ztts_voice_destroy_v1(voice: ?*VoiceHandle) void {
     const vh = voice orelse return;
     vh.voice.deinit(cAlloc());
