@@ -71,8 +71,9 @@ fn printHelp(out: *std.Io.Writer) !void {
         \\      --locale en|de|fr  --style <name>  --speed <f>  --pitch <st>
         \\      --sample-rate/-r <Hz>  --seed <n>  --engine auto|kokoro|vits|formant
         \\      --no-fx  --strict-markup  --stats  --play
-        \\  tts phonemize <text> [--locale en|de|fr] Print pure-Zig IPA transcription without synthesis
-        \\  tts voice list [--pack <p>] [-q <q>]   List all 30 built-in voices (18 default + 12 Settlers III)
+        \\  tts phonemize <text> [opts]            Print pure-Zig IPA transcription (--locale en|de|fr --strict-markup --json)
+        \\  tts voice list [--pack <p>] [-q <q>] [--json] List all 30 built-in voices (18 default + 12 Settlers III)
+        \\  tts voice aliases [--json]             List OpenAI voice aliases -> built-in preset mappings
         \\  tts voice audition <id|file> [--play]  Synthesize a quick sample line for a voice
         \\  tts voice inspect <id|file> [--summary] Print voice JSON recipe or compact summary
         \\  tts voice diff <voiceA> <voiceB>       Compare two voices (prosody, traits, FX, style cosine similarity)
@@ -263,9 +264,30 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
 
 fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []const []const u8) !void {
     const sub: []const u8 = if (args.len > 0) args[0] else "list";
+    if (std.mem.eql(u8, sub, "aliases")) {
+        var as_json = false;
+        for (args[1..]) |a| {
+            if (std.mem.eql(u8, a, "--json")) as_json = true;
+        }
+        if (as_json) {
+            try out.writeByte('{');
+            for (tts.voice.presets.openai_aliases, 0..) |al, idx| {
+                if (idx > 0) try out.writeByte(',');
+                try out.print("\"{s}\":\"{s}\"", .{ al.alias, al.target_id });
+            }
+            try out.writeAll("}\n");
+        } else {
+            for (tts.voice.presets.openai_aliases) |al| {
+                try out.print("{s:<14} -> {s}\n", .{ al.alias, al.target_id });
+            }
+        }
+        return;
+    }
+
     if (std.mem.eql(u8, sub, "list")) {
         var pack_filter: ?[]const u8 = null;
         var query_filter: ?[]const u8 = null;
+        var as_json = false;
         var i: usize = 1;
         while (i < args.len) : (i += 1) {
             if (std.mem.eql(u8, args[i], "--pack") and i + 1 < args.len) {
@@ -274,9 +296,12 @@ fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
             } else if ((std.mem.eql(u8, args[i], "--filter") or std.mem.eql(u8, args[i], "-q")) and i + 1 < args.len) {
                 i += 1;
                 query_filter = args[i];
+            } else if (std.mem.eql(u8, args[i], "--json")) {
+                as_json = true;
             }
         }
         var shown: usize = 0;
+        if (as_json) try out.writeByte('[');
         for (tts.voice.presets.builtin_presets) |p| {
             if (pack_filter) |pf| {
                 if (!containsIgnoreCase(p.pack_name, pf)) continue;
@@ -284,10 +309,19 @@ fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
             if (query_filter) |qf| {
                 if (!containsIgnoreCase(p.id, qf) and !containsIgnoreCase(p.json, qf)) continue;
             }
-            try out.print("{s:<22} [{s}]\n", .{ p.id, p.pack_name });
+            if (as_json) {
+                if (shown > 0) try out.writeByte(',');
+                try out.writeAll(p.json);
+            } else {
+                try out.print("{s:<22} [{s}]\n", .{ p.id, p.pack_name });
+            }
             shown += 1;
         }
-        if (shown == 0) try out.print("(no matching voices)\n", .{});
+        if (as_json) {
+            try out.writeAll("]\n");
+        } else if (shown == 0) {
+            try out.print("(no matching voices)\n", .{});
+        }
         return;
     }
 
@@ -560,18 +594,24 @@ fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
         return;
     }
 
-    try out.print("Unknown voice subcommand: {s} (expected: list, audition, inspect, diff, validate, blend, clone, pack)\n", .{sub});
+    try out.print("Unknown voice subcommand: {s} (expected: list, aliases, audition, inspect, diff, validate, blend, clone, pack)\n", .{sub});
     return error.UnknownSubcommand;
 }
 
 fn cmdPhonemize(gpa: std.mem.Allocator, out: *std.Io.Writer, args: []const []const u8) !void {
     var text: ?[]const u8 = null;
     var locale: tts.Locale = .en;
+    var strict_markup = false;
+    var as_json = false;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         if ((std.mem.eql(u8, args[i], "--locale") or std.mem.eql(u8, args[i], "-l")) and i + 1 < args.len) {
             i += 1;
             locale = tts.Locale.parse(args[i]);
+        } else if (std.mem.eql(u8, args[i], "--strict-markup")) {
+            strict_markup = true;
+        } else if (std.mem.eql(u8, args[i], "--json")) {
+            as_json = true;
         } else if (text == null and args[i].len > 0 and args[i][0] != '-') {
             text = args[i];
         }
@@ -581,10 +621,23 @@ fn cmdPhonemize(gpa: std.mem.Allocator, out: *std.Io.Writer, args: []const []con
     defer engine.deinit();
     var g2p = try tts.g2p.frontend.phonemize(gpa, input, .{
         .locale = locale,
+        .strict_markup = strict_markup,
         .secondary_lexicon = &engine.global_lexicon,
     });
     defer g2p.deinit(gpa);
-    try out.print("/{s}/\n", .{g2p.full_ipa});
+    if (as_json) {
+        try out.print("{{\"locale\":\"{s}\",\"segments\":{d},\"ipa\":\"", .{ locale.code(), g2p.segments.len });
+        for (g2p.full_ipa) |c| switch (c) {
+            '"' => try out.writeAll("\\\""),
+            '\\' => try out.writeAll("\\\\"),
+            '\n' => try out.writeAll("\\n"),
+            '\r' => try out.writeAll("\\r"),
+            else => try out.writeByte(c),
+        };
+        try out.writeAll("\"}\n");
+    } else {
+        try out.print("/{s}/\n", .{g2p.full_ipa});
+    }
 }
 
 fn cmdBatch(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []const []const u8) !void {
@@ -621,10 +674,12 @@ fn cmdBatch(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     defer engine.deinit();
 
     const summary = try tts.batch.Pipeline.runBatchParallel(gpa, io, &engine, &manifest, eng_pref, force_rebuild, workers);
-    try out.print("batch complete: {d} generated, {d} cached ({d} total), {d} bytes written -> {s}\n", .{
+    const total_s = @as(f64, @floatFromInt(summary.total_duration_ms)) / 1000.0;
+    try out.print("batch complete: {d} generated, {d} cached ({d} total, {d:.2}s audio), {d} bytes written -> {s}\n", .{
         summary.generated,
         summary.cached,
         summary.total,
+        total_s,
         summary.bytes_written,
         manifest.manifest_out,
     });
