@@ -68,7 +68,7 @@ fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, re
     res.addHeader("Access-Control-Allow-Origin: *") catch {};
     res.addHeader("Access-Control-Allow-Methods: GET, POST, OPTIONS") catch {};
     res.addHeader("Access-Control-Allow-Headers: Content-Type, Authorization") catch {};
-    res.addHeader("Access-Control-Expose-Headers: X-TTS-LUFS, X-TTS-IPA, X-TTS-Stream-Clauses, X-TTS-Clone-F0, X-TTS-Clone-Duration") catch {};
+    res.addHeader("Access-Control-Expose-Headers: X-TTS-LUFS, X-TTS-IPA, X-TTS-RTF, X-TTS-True-Peak-dB, X-TTS-Stream-Clauses, X-TTS-Dialogue-Turns, X-TTS-Clone-F0, X-TTS-Clone-Duration, Content-Disposition") catch {};
 
     if (req.method == .OPTIONS) {
         res.status = 204;
@@ -117,7 +117,7 @@ fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, re
     }
 
     if (req.method == .GET and (std.mem.eql(u8, path, "/v1/audio/voices") or std.mem.eql(u8, path, "/api/voices"))) {
-        handleListVoices(res);
+        handleListVoices(req, res);
         return;
     }
 
@@ -130,8 +130,12 @@ fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, re
         }
         if (std.mem.endsWith(u8, rest, "/export")) {
             const vid = rest[0 .. rest.len - "/export".len];
-            const want_json = std.mem.indexOf(u8, req.target, "format=json") != null;
+            const want_json = if (queryParam(req.target, "format")) |fv| std.ascii.eqlIgnoreCase(fv, "json") else false;
             handleVoiceExportPreset(state, vid, want_json, res);
+            return;
+        }
+        if (rest.len > 0 and std.mem.indexOfScalar(u8, rest, '/') == null) {
+            handleVoiceGetPreset(state, rest, res);
             return;
         }
     }
@@ -169,18 +173,52 @@ fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, re
     writeError(res, 404, "Not found");
 }
 
-fn handleListVoices(res: *http.Response) void {
+fn handleListVoices(req: *const http.Request, res: *http.Response) void {
+    const pack_filter = queryParam(req.target, "pack");
+    const locale_filter = queryParam(req.target, "locale");
+    const q_filter = queryParam(req.target, "q");
+
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(res.gpa);
     out.append(res.gpa, '[') catch return;
-    for (tts.voice.presets.builtin_presets, 0..) |p, i| {
-        if (i > 0) out.append(res.gpa, ',') catch return;
+    var count: usize = 0;
+    for (tts.voice.presets.builtin_presets) |p| {
+        if (pack_filter) |pf| {
+            if (!containsIgnoreCase(p.pack_name, pf)) continue;
+        }
+        if (locale_filter) |lf| {
+            var loc_needle_buf: [24]u8 = undefined;
+            const needle = std.fmt.bufPrint(&loc_needle_buf, "\"locale\":\"{s}\"", .{lf}) catch continue;
+            if (!containsIgnoreCase(p.json, needle)) continue;
+        }
+        if (q_filter) |qf| {
+            if (!containsIgnoreCase(p.id, qf) and !containsIgnoreCase(p.json, qf)) continue;
+        }
+        if (count > 0) out.append(res.gpa, ',') catch return;
         out.appendSlice(res.gpa, p.json) catch return;
+        count += 1;
     }
     out.append(res.gpa, ']') catch return;
     res.status = 200;
     res.content_type = "application/json; charset=utf-8";
     res.writeBody(out.items) catch {};
+}
+
+fn handleVoiceGetPreset(state: *AppState, voice_id: []const u8, res: *http.Response) void {
+    var v = resolveVoiceSpec(state, voice_id) catch {
+        writeError(res, 404, "Unknown voice preset");
+        return;
+    };
+    defer v.deinit(state.allocator);
+
+    const json = tts.voice.pack.writeVoiceJson(state.allocator, &v) catch {
+        writeError(res, 500, "Failed to serialize voice recipe");
+        return;
+    };
+    defer state.allocator.free(json);
+    res.status = 200;
+    res.content_type = "application/json; charset=utf-8";
+    res.writeBody(json) catch {};
 }
 
 fn resolveVoiceSpec(state: *AppState, voice_spec: []const u8) !tts.Voice {
@@ -245,6 +283,9 @@ fn handlePhonemize(state: *AppState, req: *const http.Request, res: *http.Respon
     for (g2p.full_ipa) |c| switch (c) {
         '"' => out.appendSlice(res.gpa, "\\\"") catch return,
         '\\' => out.appendSlice(res.gpa, "\\\\") catch return,
+        '\n' => out.appendSlice(res.gpa, "\\n") catch return,
+        '\r' => out.appendSlice(res.gpa, "\\r") catch return,
+        '\t' => out.appendSlice(res.gpa, "\\t") catch return,
         else => out.append(res.gpa, c) catch return,
     };
     const tail = std.fmt.allocPrint(res.gpa, "\",\"segments\":{d}}}\n", .{g2p.segments.len}) catch return;
@@ -276,16 +317,24 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
     const voice_id = if (obj.get("voice")) |vv| (if (vv == .string) vv.string else "narrator") else "narrator";
     const fmt_s = if (obj.get("response_format")) |fv| (if (fv == .string) fv.string else "wav") else "wav";
     const fmt = tts.OutputFormat.parse(fmt_s) catch {
-        writeError(res, 400, "Unsupported response_format (supported: wav, flac, adpcm, pcm)");
+        writeError(res, 400, "Unsupported response_format (supported: wav, wav_f32, flac, adpcm, pcm, pcm_f32)");
         return;
     };
+    const locale_opt: ?tts.Locale = if (obj.get("locale")) |lv| (if (lv == .string) tts.Locale.parse(lv.string) else null) else null;
+    const sample_rate: u32 = if (obj.get("sample_rate")) |srv| (if (srv == .integer and srv.integer >= 8000 and srv.integer <= 192000) @intCast(srv.integer) else 0) else 0;
+    const seed: u64 = if (obj.get("seed")) |sv| (if (sv == .integer and sv.integer > 0) @intCast(sv.integer) else 1) else 1;
+    const apply_fx: bool = if (obj.get("apply_fx")) |fv| (if (fv == .bool) fv.bool else true) else true;
     var speed: f32 = if (obj.get("speed")) |sv| switch (sv) {
         .float => |f| @floatCast(f),
         .integer => |n| @floatFromInt(n),
         else => 0.0,
     } else 0.0;
     var style: ?[]const u8 = if (obj.get("style")) |sv| (if (sv == .string) sv.string else null) else null;
-    var pitch_st: f32 = 0.0;
+    var pitch_st: f32 = if (obj.get("pitch_semitones")) |pv| switch (pv) {
+        .float => |f| @floatCast(f),
+        .integer => |n| @floatFromInt(n),
+        else => 0.0,
+    } else 0.0;
     if (obj.get("instructions")) |iv| {
         if (iv == .string and iv.string.len > 0) {
             const parsed_inst = parseInstructions(iv.string);
@@ -301,6 +350,16 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
         return;
     };
     defer v.deinit(state.allocator);
+
+    const synth_opts = tts.SynthOptions{
+        .locale = locale_opt,
+        .speed = speed,
+        .style = style,
+        .pitch_semitones = pitch_st,
+        .sample_rate = sample_rate,
+        .seed = seed,
+        .apply_fx = apply_fx,
+    };
 
     if (want_stream) {
         const StreamCollector = struct {
@@ -318,7 +377,7 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
         };
         var sc = StreamCollector{ .allocator = state.allocator };
         defer sc.pcm.deinit(state.allocator);
-        _ = state.engine.synthesizeStream(&v, input_v.string, .{ .speed = speed, .style = style, .pitch_semitones = pitch_st }, @ptrCast(&sc), StreamCollector.onChunk) catch {
+        _ = state.engine.synthesizeStream(&v, input_v.string, synth_opts, @ptrCast(&sc), StreamCollector.onChunk) catch {
             writeError(res, 500, "Streaming synthesis failed");
             return;
         };
@@ -338,7 +397,7 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
         return;
     }
 
-    var audio_res = state.engine.synthesize(&v, input_v.string, .{ .speed = speed, .style = style, .pitch_semitones = pitch_st }) catch {
+    var audio_res = state.engine.synthesize(&v, input_v.string, synth_opts) catch {
         writeError(res, 500, "Synthesis failed");
         return;
     };
@@ -352,6 +411,7 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
     };
     defer state.allocator.free(encoded);
 
+    addAudioHeaders(res, &audio_res);
     res.status = 200;
     res.content_type = fmt.mimeType();
     res.writeBody(encoded) catch {};
@@ -392,28 +452,30 @@ fn handleStudioPreview(state: *AppState, req: *const http.Request, res: *http.Re
     };
     defer v.deinit(state.allocator);
 
-    var audio_res = state.engine.synthesize(&v, text_v.string, .{}) catch {
+    const p_obj = parsed.value.object;
+    const style: ?[]const u8 = if (p_obj.get("style")) |sv| (if (sv == .string and sv.string.len > 0) sv.string else null) else null;
+    const sr: u32 = if (p_obj.get("sample_rate")) |srv| (if (srv == .integer and srv.integer >= 8000 and srv.integer <= 192000) @intCast(srv.integer) else 0) else 0;
+    const fmt_s = if (p_obj.get("format")) |fv| (if (fv == .string) fv.string else "wav") else "wav";
+    const fmt = tts.OutputFormat.parse(fmt_s) catch .wav_s16;
+
+    var audio_res = state.engine.synthesize(&v, text_v.string, .{ .style = style, .sample_rate = sr }) catch {
         writeError(res, 500, "Synthesis failed");
         return;
     };
     defer audio_res.deinit(state.allocator);
+    _ = state.synth_total.fetchAdd(1, .monotonic);
+    _ = state.audio_ms_total.fetchAdd(@intCast(@as(u64, audio_res.samples.len) * 1000 / @max(audio_res.sample_rate, 1)), .monotonic);
 
-    const wav = audio_res.encode(state.allocator, .wav_s16) catch {
-        writeError(res, 500, "WAV encode failed");
+    const encoded = audio_res.encode(state.allocator, fmt) catch {
+        writeError(res, 500, "Audio encode failed");
         return;
     };
-    defer state.allocator.free(wav);
+    defer state.allocator.free(encoded);
 
-    if (std.fmt.allocPrint(res.gpa, "X-TTS-LUFS: {d:.1}", .{audio_res.lufs})) |hdr| {
-        res.addHeader(hdr) catch {};
-    } else |_| {}
-    if (std.fmt.allocPrint(res.gpa, "X-TTS-IPA: {s}", .{audio_res.ipa})) |hdr| {
-        res.addHeader(hdr) catch {};
-    } else |_| {}
-
+    addAudioHeaders(res, &audio_res);
     res.status = 200;
-    res.content_type = "audio/wav";
-    res.writeBody(wav) catch {};
+    res.content_type = fmt.mimeType();
+    res.writeBody(encoded) catch {};
 }
 
 fn handleStudioExport(state: *AppState, req: *const http.Request, res: *http.Response) void {
@@ -514,6 +576,8 @@ fn handleStudioBlend(state: *AppState, req: *const http.Request, res: *http.Resp
         return;
     };
     defer audio_res.deinit(state.allocator);
+    _ = state.synth_total.fetchAdd(1, .monotonic);
+    _ = state.audio_ms_total.fetchAdd(@intCast(@as(u64, audio_res.samples.len) * 1000 / @max(audio_res.sample_rate, 1)), .monotonic);
 
     const wav = audio_res.encode(state.allocator, .wav_s16) catch {
         writeError(res, 500, "WAV encode failed");
@@ -521,12 +585,7 @@ fn handleStudioBlend(state: *AppState, req: *const http.Request, res: *http.Resp
     };
     defer state.allocator.free(wav);
 
-    if (std.fmt.allocPrint(res.gpa, "X-TTS-LUFS: {d:.1}", .{audio_res.lufs})) |hdr| {
-        res.addHeader(hdr) catch {};
-    } else |_| {}
-    if (std.fmt.allocPrint(res.gpa, "X-TTS-IPA: {s}", .{audio_res.ipa})) |hdr| {
-        res.addHeader(hdr) catch {};
-    } else |_| {}
+    addAudioHeaders(res, &audio_res);
     res.status = 200;
     res.content_type = "audio/wav";
     res.writeBody(wav) catch {};
@@ -545,12 +604,6 @@ fn handleDialogue(state: *AppState, req: *const http.Request, res: *http.Respons
     };
     defer rendered.deinit(state.allocator);
 
-    const wav = rendered.encodeWav(state.allocator) catch {
-        writeError(res, 500, "WAV encode failed");
-        return;
-    };
-    defer state.allocator.free(wav);
-
     const frames = rendered.samples.len / @max(@as(usize, rendered.channels), 1);
     _ = state.synth_total.fetchAdd(1, .monotonic);
     _ = state.audio_ms_total.fetchAdd(@intCast(@as(u64, frames) * 1000 / @max(rendered.sample_rate, 1)), .monotonic);
@@ -558,6 +611,49 @@ fn handleDialogue(state: *AppState, req: *const http.Request, res: *http.Respons
     if (std.fmt.allocPrint(res.gpa, "X-TTS-Dialogue-Turns: {d}", .{rendered.timings.len})) |hdr| {
         res.addHeader(hdr) catch {};
     } else |_| {}
+
+    if (queryParam(req.target, "format")) |fmt_q| {
+        if (std.ascii.eqlIgnoreCase(fmt_q, "vtt")) {
+            const vtt = rendered.renderWebVtt(state.allocator) catch {
+                writeError(res, 500, "WebVTT render failed");
+                return;
+            };
+            defer state.allocator.free(vtt);
+            res.status = 200;
+            res.content_type = "text/vtt; charset=utf-8";
+            res.writeBody(vtt) catch {};
+            return;
+        }
+        if (std.ascii.eqlIgnoreCase(fmt_q, "srt")) {
+            const srt = rendered.renderSrt(state.allocator) catch {
+                writeError(res, 500, "SRT render failed");
+                return;
+            };
+            defer state.allocator.free(srt);
+            res.status = 200;
+            res.content_type = "application/x-subrip; charset=utf-8";
+            res.writeBody(srt) catch {};
+            return;
+        }
+        if (tts.OutputFormat.parse(fmt_q)) |afmt| {
+            const encoded = rendered.encodeFormat(state.allocator, afmt) catch {
+                writeError(res, 500, "Audio encode failed");
+                return;
+            };
+            defer state.allocator.free(encoded);
+            res.status = 200;
+            res.content_type = afmt.mimeType();
+            res.writeBody(encoded) catch {};
+            return;
+        } else |_| {}
+    }
+
+    const wav = rendered.encodeWav(state.allocator) catch {
+        writeError(res, 500, "WAV encode failed");
+        return;
+    };
+    defer state.allocator.free(wav);
+
     res.status = 200;
     res.content_type = "audio/wav";
     res.writeBody(wav) catch {};
@@ -569,7 +665,7 @@ const InstructionOverrides = struct {
     pitch_st: f32 = 0.0,
 };
 
-fn parseInstructions(text: []const u8) InstructionOverrides {
+pub fn parseInstructions(text: []const u8) InstructionOverrides {
     var out: InstructionOverrides = .{};
     var lower_buf: [256]u8 = undefined;
     const n = @min(text.len, lower_buf.len);
@@ -581,7 +677,7 @@ fn parseInstructions(text: []const u8) InstructionOverrides {
     } else if (std.mem.indexOf(u8, s, "urgent") != null or std.mem.indexOf(u8, s, "alarm") != null) {
         out.style = "urgent";
         out.speed = 1.12;
-    } else if (std.mem.indexOf(u8, s, "command") != null or std.mem.indexOf(u8, s, "authorit") != null) {
+    } else if (std.mem.indexOf(u8, s, "command") != null or std.mem.indexOf(u8, s, "authorit") != null or std.mem.indexOf(u8, s, "fierce") != null or std.mem.indexOf(u8, s, "angry") != null) {
         out.style = "commanding";
     } else if (std.mem.indexOf(u8, s, "cheer") != null or std.mem.indexOf(u8, s, "celebrat") != null or std.mem.indexOf(u8, s, "excit") != null) {
         out.style = "celebrating";
@@ -590,6 +686,11 @@ fn parseInstructions(text: []const u8) InstructionOverrides {
         out.style = "solemn";
         out.speed = 0.88;
         out.pitch_st = -1.0;
+    } else if (std.mem.indexOf(u8, s, "calm") != null or std.mem.indexOf(u8, s, "gentle") != null) {
+        out.style = "welcoming";
+        out.speed = 0.93;
+    } else if (std.mem.indexOf(u8, s, "dramatic") != null or std.mem.indexOf(u8, s, "triumph") != null) {
+        out.style = "triumphant";
     }
     if (std.mem.indexOf(u8, s, "fast") != null or std.mem.indexOf(u8, s, "quick") != null) out.speed = 1.18;
     if (std.mem.indexOf(u8, s, "slow") != null or std.mem.indexOf(u8, s, "deliberate") != null) out.speed = 0.84;
@@ -606,8 +707,8 @@ fn handleVoiceAudition(state: *AppState, voice_id: []const u8, res: *http.Respon
     defer v.deinit(state.allocator);
 
     const line = switch (v.locale) {
-        .de => std.fmt.allocPrint(res.gpa, "Hallo! Ich bin {s}, bereit fuer euer Projekt.", .{v.name}) catch return,
-        .fr => std.fmt.allocPrint(res.gpa, "Bonjour! Je suis {s}, pret pour votre projet.", .{v.name}) catch return,
+        .de => std.fmt.allocPrint(res.gpa, "Hallo! Ich bin {s}, bereit für euer Projekt.", .{v.name}) catch return,
+        .fr => std.fmt.allocPrint(res.gpa, "Bonjour! Je suis {s}, prêt pour votre projet.", .{v.name}) catch return,
         else => std.fmt.allocPrint(res.gpa, "Greetings! This is {s}, ready to voice your world.", .{v.name}) catch return,
     };
 
@@ -625,12 +726,7 @@ fn handleVoiceAudition(state: *AppState, voice_id: []const u8, res: *http.Respon
     };
     defer state.allocator.free(wav);
 
-    if (std.fmt.allocPrint(res.gpa, "X-TTS-LUFS: {d:.1}", .{audio_res.lufs})) |hdr| {
-        res.addHeader(hdr) catch {};
-    } else |_| {}
-    if (std.fmt.allocPrint(res.gpa, "X-TTS-IPA: {s}", .{audio_res.ipa})) |hdr| {
-        res.addHeader(hdr) catch {};
-    } else |_| {}
+    addAudioHeaders(res, &audio_res);
     res.status = 200;
     res.content_type = "audio/wav";
     res.writeBody(wav) catch {};
@@ -643,13 +739,14 @@ fn handleVoiceExportPreset(state: *AppState, voice_id: []const u8, want_json: bo
     };
     defer v.deinit(state.allocator);
 
+    const safe_name = sanitizeFilename(res.gpa, v.id) catch "voice";
     if (want_json) {
         const json = tts.voice.pack.writeVoiceJson(state.allocator, &v) catch {
             writeError(res, 500, "Failed to serialize .voice.json");
             return;
         };
         defer state.allocator.free(json);
-        if (std.fmt.allocPrint(res.gpa, "Content-Disposition: attachment; filename=\"{s}.voice.json\"", .{v.id})) |hdr| {
+        if (std.fmt.allocPrint(res.gpa, "Content-Disposition: attachment; filename=\"{s}.voice.json\"", .{safe_name})) |hdr| {
             res.addHeader(hdr) catch {};
         } else |_| {}
         res.status = 200;
@@ -663,7 +760,7 @@ fn handleVoiceExportPreset(state: *AppState, voice_id: []const u8, want_json: bo
         return;
     };
     defer state.allocator.free(packed_bytes);
-    if (std.fmt.allocPrint(res.gpa, "Content-Disposition: attachment; filename=\"{s}.zvoice\"", .{v.id})) |hdr| {
+    if (std.fmt.allocPrint(res.gpa, "Content-Disposition: attachment; filename=\"{s}.zvoice\"", .{safe_name})) |hdr| {
         res.addHeader(hdr) catch {};
     } else |_| {}
     res.status = 200;
@@ -671,11 +768,87 @@ fn handleVoiceExportPreset(state: *AppState, voice_id: []const u8, want_json: bo
     res.writeBody(packed_bytes) catch {};
 }
 
+fn addAudioHeaders(res: *http.Response, audio_res: *const tts.AudioResult) void {
+    if (std.fmt.allocPrint(res.gpa, "X-TTS-LUFS: {d:.1}", .{audio_res.lufs})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    if (std.fmt.allocPrint(res.gpa, "X-TTS-True-Peak-dB: {d:.2}", .{audio_res.true_peak_db})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    if (std.fmt.allocPrint(res.gpa, "X-TTS-RTF: {d:.4}", .{audio_res.rtf})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    if (sanitizeHeaderValue(res.gpa, audio_res.ipa)) |safe_ipa| {
+        if (std.fmt.allocPrint(res.gpa, "X-TTS-IPA: {s}", .{safe_ipa})) |hdr| {
+            res.addHeader(hdr) catch {};
+        } else |_| {}
+    } else |_| {}
+}
+
+/// Strip CR/LF/NUL and control bytes so untrusted text can never inject HTTP response headers.
+pub fn sanitizeHeaderValue(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    const limit = @min(raw.len, 512);
+    for (raw[0..limit]) |c| {
+        if (c == '\r' or c == '\n' or c == 0 or c < 0x20 or c == 0x7f) continue;
+        try out.append(allocator, c);
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// Restrict `Content-Disposition` filename stem to safe ASCII `[A-Za-z0-9._-]`.
+pub fn sanitizeFilename(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    for (raw) |c| {
+        if (std.ascii.isAlphanumeric(c) or c == '.' or c == '-' or c == '_') {
+            try out.append(allocator, c);
+        } else {
+            try out.append(allocator, '_');
+        }
+        if (out.items.len >= 96) break;
+    }
+    if (out.items.len == 0) try out.appendSlice(allocator, "voice");
+    return out.toOwnedSlice(allocator);
+}
+
+pub fn queryParam(target: []const u8, key: []const u8) ?[]const u8 {
+    const q_pos = std.mem.indexOfScalar(u8, target, '?') orelse return null;
+    var it = std.mem.splitScalar(u8, target[q_pos + 1 ..], '&');
+    while (it.next()) |pair| {
+        if (std.mem.indexOfScalar(u8, pair, '=')) |eq| {
+            if (std.mem.eql(u8, pair[0..eq], key)) return pair[eq + 1 ..];
+        }
+    }
+    return null;
+}
+
+fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len == 0) return true;
+    if (needle.len > haystack.len) return false;
+    var i: usize = 0;
+    while (i + needle.len <= haystack.len) : (i += 1) {
+        if (std.ascii.eqlIgnoreCase(haystack[i .. i + needle.len], needle)) return true;
+    }
+    return false;
+}
+
 fn writeError(res: *http.Response, status: u16, msg: []const u8) void {
     res.status = status;
     res.content_type = "application/json; charset=utf-8";
-    const body = std.fmt.allocPrint(res.gpa, "{{\"error\":\"{s}\"}}\n", .{msg}) catch return;
-    res.writeBody(body) catch {};
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(res.gpa);
+    out.appendSlice(res.gpa, "{\"error\":\"") catch return;
+    for (msg) |c| switch (c) {
+        '"' => out.appendSlice(res.gpa, "\\\"") catch return,
+        '\\' => out.appendSlice(res.gpa, "\\\\") catch return,
+        '\n' => out.appendSlice(res.gpa, "\\n") catch return,
+        '\r' => out.appendSlice(res.gpa, "\\r") catch return,
+        else => out.append(res.gpa, c) catch return,
+    };
+    out.appendSlice(res.gpa, "\"}\n") catch return;
+    res.writeBody(out.items) catch {};
 }
 
 pub fn parseHostIpv4(host: []const u8) ![4]u8 {
@@ -690,8 +863,26 @@ pub fn parseHostIpv4(host: []const u8) ![4]u8 {
     return out;
 }
 
-test "parseHostIpv4 parses localhost and IPv4" {
+test "parseHostIpv4, header sanitization, query params, and instructions" {
+    const a = std.testing.allocator;
     try std.testing.expectEqual([4]u8{ 127, 0, 0, 1 }, try parseHostIpv4("localhost"));
     try std.testing.expectEqual([4]u8{ 127, 0, 0, 1 }, try parseHostIpv4("127.0.0.1"));
     try std.testing.expectError(error.InvalidHost, parseHostIpv4("invalid"));
+
+    const safe_hdr = try sanitizeHeaderValue(a, "ˈsælveɪ\r\nX-Evil: 1");
+    defer a.free(safe_hdr);
+    try std.testing.expect(std.mem.indexOf(u8, safe_hdr, "\r") == null);
+    try std.testing.expect(std.mem.indexOf(u8, safe_hdr, "\n") == null);
+
+    const safe_fn = try sanitizeFilename(a, "foo\";evil/bar");
+    defer a.free(safe_fn);
+    try std.testing.expectEqualStrings("foo__evil_bar", safe_fn);
+
+    try std.testing.expectEqualStrings("srt", queryParam("/api/dialogue?format=srt&foo=1", "format").?);
+    try std.testing.expect(queryParam("/api/voices", "pack") == null);
+
+    const inst = parseInstructions("Speak in a slow, deep, solemn tone");
+    try std.testing.expectEqualStrings("solemn", inst.style.?);
+    try std.testing.expect(inst.speed < 0.9);
+    try std.testing.expect(inst.pitch_st < -2.0);
 }
