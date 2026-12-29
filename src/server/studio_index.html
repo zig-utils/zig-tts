@@ -113,8 +113,13 @@
       <label>Audition Text (live IPA preview updates as you type &middot; Cmd/Ctrl+Enter to synthesize)
         <textarea id="auditionText">Fill the treasury with honest gold, Captain, and Jupiter shall toast your name with amphorae of Falernian wine.</textarea>
       </label>
+      <div class="row" style="margin-bottom:8px;">
+        <span style="font-size:11px;color:var(--muted);">Nearest voices:</span>
+        <div id="similarVoices" class="row" style="gap:5px;"></div>
+      </div>
       <div class="row">
         <button id="btnPreview" class="primary">Synthesize &amp; Play</button>
+        <button id="btnResetVoice" class="secondary" title="Reset sliders to active preset defaults">Reset</button>
         <button id="btnSaveA" class="secondary">Pin Slot A</button>
         <button id="btnPlayA" class="secondary" disabled>Play A</button>
         <button id="btnExportJson" class="secondary">.voice.json</button>
@@ -245,6 +250,29 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
       setSlider('sLufs', 'lblLufs', fx.loudness_lufs ?? -16);
       $('fxDivine').checked = !!(fx.divine_layer && fx.divine_layer.enabled);
       scheduleLiveIpa();
+      loadSimilarVoices(v.id);
+    }
+
+    async function loadSimilarVoices(vid) {
+      const box = $('similarVoices');
+      if (!box || !vid) return;
+      try {
+        const res = await fetch(`/api/voices/${encodeURIComponent(vid)}/similar?limit=4`);
+        if (!res.ok) return;
+        const list = await res.json();
+        box.replaceChildren();
+        for (const item of list) {
+          const btn = document.createElement('button');
+          btn.className = 'chip';
+          btn.textContent = `${item.name} (${Math.round(item.cosine_similarity * 100)}%)`;
+          btn.title = `Jump to ${item.id}`;
+          btn.onclick = () => {
+            const target = voices.find(x => x.id === item.id);
+            if (target) { hydrateFromVoice(target); renderList(); }
+          };
+          box.appendChild(btn);
+        }
+      } catch {}
     }
 
     function currentRecipe() {
@@ -279,6 +307,17 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
     $('auditionText').addEventListener('keydown', e => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); $('btnPreview').click(); }
     });
+    window.addEventListener('keydown', e => {
+      if (e.code === 'Space' && !/INPUT|TEXTAREA|SELECT|BUTTON/.test(document.activeElement?.tagName || '')) {
+        e.preventDefault();
+        const p = $('player');
+        if (p.src) { if (p.paused) p.play().catch(()=>{}); else p.pause(); }
+      }
+    });
+    $('btnResetVoice').onclick = () => {
+      const def = voices.find(v => v.id === activeId);
+      if (def) { hydrateFromVoice(def); $('status').textContent = `Reset ${def.name} to preset defaults`; }
+    };
     $('vLocale').addEventListener('change', scheduleLiveIpa);
 
     document.querySelectorAll('button[data-ins]').forEach(btn => {
@@ -428,12 +467,14 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
     async function playWavResponse(res, label) {
       const ipa = res.headers.get('X-TTS-IPA') || '';
       const lufs = res.headers.get('X-TTS-LUFS') || '';
+      const rms = res.headers.get('X-TTS-RMS-dB') || '';
+      const dur = res.headers.get('X-TTS-Duration-Sec') || '';
       const peak = res.headers.get('X-TTS-True-Peak-dB') || '';
       const rtf = res.headers.get('X-TTS-RTF') || '';
       const eng = res.headers.get('X-TTS-Engine') || '';
       const sr = res.headers.get('X-TTS-Sample-Rate') || '';
       if (ipa) $('ipaOut').textContent = `/${ipa}/`;
-      const meta = [eng, sr ? `${sr}Hz` : '', lufs ? `${lufs} LUFS` : '', peak ? `peak ${peak}dB` : '', rtf ? `RTF ${rtf}` : ''].filter(Boolean).join(' · ');
+      const meta = [eng, sr ? `${sr}Hz` : '', dur ? `${(+dur).toFixed(2)}s` : '', lufs ? `${lufs} LUFS` : '', rms ? `RMS ${rms}dB` : '', peak ? `peak ${peak}dB` : '', rtf ? `RTF ${rtf}` : ''].filter(Boolean).join(' · ');
       $('status').textContent = label || (meta ? `Ready (${meta})` : 'Ready');
       const buf = await res.arrayBuffer();
       drawWaveFromWav(buf);
