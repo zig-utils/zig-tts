@@ -20,6 +20,7 @@ pub const PhonemeSegment = struct {
     rate_scale: f32 = 1.0,
     pitch_semitones: f32 = 0.0,
     emphasis: f32 = 1.0,
+    volume_scale: f32 = 1.0,
 };
 
 pub const FrontendResult = struct {
@@ -85,6 +86,7 @@ pub fn phonemize(
                     .rate_scale = span.rate_scale,
                     .pitch_semitones = span.pitch_semitones,
                     .emphasis = span.emphasis,
+                    .volume_scale = span.volume_scale,
                 });
             },
             .spell_out => {
@@ -100,6 +102,7 @@ pub fn phonemize(
                         .rate_scale = span.rate_scale * 0.92,
                         .pitch_semitones = span.pitch_semitones,
                         .emphasis = span.emphasis,
+                        .volume_scale = span.volume_scale,
                     });
                 } else {
                     allocator.free(ipa);
@@ -126,6 +129,7 @@ pub fn phonemize(
                             .rate_scale = span.rate_scale,
                             .pitch_semitones = span.pitch_semitones,
                             .emphasis = span.emphasis,
+                            .volume_scale = span.volume_scale,
                         });
                     } else {
                         allocator.free(ipa);

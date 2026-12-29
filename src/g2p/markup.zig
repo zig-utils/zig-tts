@@ -23,12 +23,14 @@ pub const Span = struct {
     rate_scale: f32 = 1.0,
     pitch_semitones: f32 = 0.0,
     emphasis: f32 = 1.0,
+    volume_scale: f32 = 1.0,
 };
 
 const ProsodyState = struct {
     rate: f32 = 1.0,
     pitch: f32 = 0.0,
     emphasis: f32 = 1.0,
+    volume: f32 = 1.0,
 };
 
 pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool) ![]Span {
@@ -54,6 +56,7 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
                             .rate_scale = cur.rate,
                             .pitch_semitones = cur.pitch,
                             .emphasis = cur.emphasis,
+                            .volume_scale = cur.volume,
                         });
                     }
                     try spans.append(allocator, .{
@@ -62,6 +65,7 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
                         .rate_scale = cur.rate,
                         .pitch_semitones = cur.pitch,
                         .emphasis = cur.emphasis,
+                        .volume_scale = cur.volume,
                     });
                     i = end + 2;
                     text_start = i;
@@ -90,11 +94,18 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
                     .rate_scale = cur.rate,
                     .pitch_semitones = cur.pitch,
                     .emphasis = cur.emphasis,
+                    .volume_scale = cur.volume,
                 });
             }
 
-            if (std.mem.startsWith(u8, tag, "speak") or std.mem.eql(u8, tag, "/speak")) {
-                // Transparent W3C SSML root wrapper
+            if (std.mem.startsWith(u8, tag, "speak") or std.mem.eql(u8, tag, "/speak") or
+                std.mem.eql(u8, tag, "p") or std.mem.eql(u8, tag, "s"))
+            {
+                // Transparent W3C SSML structural wrapper (`<speak>`, `<p>`, `<s>`)
+            } else if (std.mem.eql(u8, tag, "/p")) {
+                try spans.append(allocator, .{ .kind = .pause, .content = "", .pause_ms = 450 });
+            } else if (std.mem.eql(u8, tag, "/s")) {
+                try spans.append(allocator, .{ .kind = .pause, .content = "", .pause_ms = 240 });
             } else if (tag[0] == '/') {
                 if (depth == 0) {
                     if (strict) return error.InvalidMarkup;
@@ -120,6 +131,7 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
                     .rate_scale = cur.rate,
                     .pitch_semitones = cur.pitch,
                     .emphasis = cur.emphasis,
+                    .volume_scale = cur.volume,
                 });
                 i = end_ipa + 6;
                 text_start = i;
@@ -138,6 +150,7 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
                     .rate_scale = cur.rate,
                     .pitch_semitones = cur.pitch,
                     .emphasis = cur.emphasis,
+                    .volume_scale = cur.volume,
                 });
                 i = end_sub + 6;
                 text_start = i;
@@ -150,13 +163,14 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
                     continue;
                 };
                 const mode = extractAttr(tag, "interpret-as") orelse "characters";
-                const is_spell = std.mem.eql(u8, mode, "characters") or std.mem.eql(u8, mode, "spell-out") or std.mem.eql(u8, mode, "digits");
+                const is_spell = std.mem.eql(u8, mode, "characters") or std.mem.eql(u8, mode, "spell-out") or std.mem.eql(u8, mode, "digits") or std.mem.eql(u8, mode, "telephone");
                 try spans.append(allocator, .{
                     .kind = if (is_spell) .spell_out else .text,
                     .content = input[close + 1 .. end_sa],
                     .rate_scale = cur.rate,
                     .pitch_semitones = cur.pitch,
                     .emphasis = cur.emphasis,
+                    .volume_scale = cur.volume,
                 });
                 i = end_sa + 9;
                 text_start = i;
@@ -170,6 +184,9 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
                 }
                 if (extractAttr(tag, "pitch")) |pv| {
                     if (parsePitchAttr(pv)) |p| cur.pitch = std.math.clamp(cur.pitch + p, -12.0, 12.0);
+                }
+                if (extractAttr(tag, "volume")) |vv| {
+                    if (parseVolumeAttr(vv)) |v| cur.volume = std.math.clamp(cur.volume * v, 0.0, 2.0);
                 }
             } else if (std.mem.startsWith(u8, tag, "rate")) {
                 if (depth >= stack.len) return error.InvalidMarkup;
@@ -208,6 +225,7 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
             .rate_scale = cur.rate,
             .pitch_semitones = cur.pitch,
             .emphasis = cur.emphasis,
+            .volume_scale = cur.volume,
         });
     }
     return spans.toOwnedSlice(allocator);
@@ -250,6 +268,21 @@ fn parsePitchAttr(s: []const u8) ?f32 {
     if (std.ascii.eqlIgnoreCase(s, "high")) return 2.0;
     if (std.ascii.eqlIgnoreCase(s, "x-high")) return 4.0;
     return parseFirstFloat(s);
+}
+
+fn parseVolumeAttr(s: []const u8) ?f32 {
+    if (std.ascii.eqlIgnoreCase(s, "silent")) return 0.0;
+    if (std.ascii.eqlIgnoreCase(s, "x-soft")) return 0.55;
+    if (std.ascii.eqlIgnoreCase(s, "soft")) return 0.75;
+    if (std.ascii.eqlIgnoreCase(s, "medium") or std.ascii.eqlIgnoreCase(s, "default")) return 1.0;
+    if (std.ascii.eqlIgnoreCase(s, "loud")) return 1.25;
+    if (std.ascii.eqlIgnoreCase(s, "x-loud")) return 1.45;
+    const v = parseFirstFloat(s) orelse return null;
+    if (std.mem.indexOf(u8, s, "dB") != null or std.mem.indexOf(u8, s, "db") != null) {
+        return std.math.pow(f32, 10.0, std.math.clamp(v, -24.0, 12.0) / 20.0);
+    }
+    if (std.mem.indexOfScalar(u8, s, '%') != null) return v / 100.0;
+    return v;
 }
 
 fn parseBreakDurationMs(tag: []const u8) ?u32 {
@@ -378,4 +411,11 @@ test "parseMarkup handles W3C SSML speak, prosody, sub, say-as, pause, and Misak
     const stripped = try stripMarkup(a, "<speak>Hail [Q'nqüra](/kənˈkjʊəɹə/)!<break time=\"300ms\"/><sub alias=\"Settlers Three\">S3</sub></speak>");
     defer a.free(stripped);
     try std.testing.expectEqualStrings("Hail Q'nqüra! Settlers Three", stripped);
+
+    // W3C `<p>`, `<s>`, and `<prosody volume="...">`
+    const vspans = try parseMarkup(a, "<speak><p><s><prosody volume=\"soft\">Quiet.</prosody></s></p></speak>", true);
+    defer a.free(vspans);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.75), vspans[0].volume_scale, 1e-4);
+    try std.testing.expectEqual(@as(u32, 240), vspans[1].pause_ms);
+    try std.testing.expectEqual(@as(u32, 450), vspans[2].pause_ms);
 }

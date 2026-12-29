@@ -319,6 +319,7 @@ pub const TtsEngine = struct {
                     .expressiveness = eff.expressiveness,
                     .speaking_rate = speed,
                     .pitch_semitones = pitch_st,
+                    .pause_scale = eff.prosody.pause_scale,
                     .seed = opts.seed,
                 });
                 native_sr = formant.sample_rate;

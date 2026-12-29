@@ -19,6 +19,7 @@ pub const FormantVoiceParams = struct {
     expressiveness: f32 = 1.0,
     speaking_rate: f32 = 1.0,
     pitch_semitones: f32 = 0.0,
+    pause_scale: f32 = 1.0,
     seed: u64 = 1,
 };
 
@@ -117,16 +118,19 @@ pub fn synthesizeSegments(
     var prev_rad: f32 = 0.0; // lip radiation differentiator (+6 dB/oct)
     var vibrato_phase: f32 = 0.0;
 
+    const pause_scale = math.clamp(params.pause_scale, 0.25, 3.0);
+
     for (segments, 0..) |seg, seg_idx| {
         if (seg.ipa.len == 0) {
             if (seg.pause_after_ms > 0) {
-                const n = @as(usize, @intFromFloat(@as(f32, @floatFromInt(seg.pause_after_ms)) * sr_f / 1000.0));
+                const n = @as(usize, @intFromFloat(@as(f32, @floatFromInt(seg.pause_after_ms)) * pause_scale * sr_f / 1000.0));
                 try out.appendNTimes(allocator, 0.0, n);
             }
             continue;
         }
 
         const speed = math.clamp(params.speaking_rate * seg.rate_scale, 0.4, 2.5);
+        const vol_scale = math.clamp(seg.volume_scale, 0.0, 2.0);
         const pitch_mult = math.pow(f32, 2.0, (params.pitch_semitones + seg.pitch_semitones) / 12.0);
         const f0_base = math.clamp(params.base_f0_hz * pitch_mult, 55.0, 440.0);
 
@@ -202,7 +206,8 @@ pub fn synthesizeSegments(
                     }
                 }
                 const stress_dur: f32 = if (next_stressed and tgt.is_vowel) 1.22 * seg.emphasis else 1.0;
-                const dur_ms = tgt.dur_ms * stress_dur / speed;
+                const is_punct_silence = (tgt.av == 0.0 and tgt.af == 0.0 and tgt.ah == 0.0);
+                const dur_ms = if (is_punct_silence) tgt.dur_ms * pause_scale / speed else tgt.dur_ms * stress_dur / speed;
                 const dur_samp: usize = @max(64, @as(usize, @intFromFloat(dur_ms * sr_f / 1000.0)));
                 try phones.append(allocator, .{
                     .target = tgt,
@@ -395,9 +400,9 @@ pub fn synthesizeSegments(
                     fric = fric * 0.78 + fric_hi.process(f_noise) * af * 0.11;
                 }
 
-                // Lip radiation filter (first-order pre-emphasis)
+                // Lip radiation filter (first-order pre-emphasis) + SSML volume scaling
                 const raw = voiced * 0.35 + fric;
-                const rad = raw - 0.82 * prev_rad;
+                const rad = (raw - 0.82 * prev_rad) * vol_scale;
                 prev_rad = raw;
 
                 try out.append(allocator, math.clamp(rad, -0.98, 0.98));
@@ -416,7 +421,7 @@ pub fn synthesizeSegments(
         }
 
         if (seg.pause_after_ms > 0) {
-            const n = @as(usize, @intFromFloat(@as(f32, @floatFromInt(seg.pause_after_ms)) * sr_f / 1000.0));
+            const n = @as(usize, @intFromFloat(@as(f32, @floatFromInt(seg.pause_after_ms)) * pause_scale * sr_f / 1000.0));
             try out.appendNTimes(allocator, 0.0, n);
             // Reset filter memories across silence boundaries to avoid residual ringing bleed
             for (&cascade) |*r| {
