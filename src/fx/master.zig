@@ -98,7 +98,7 @@ pub fn resampleMonoIfNeeded(
     src_rate: u32,
     target_rate: u32,
 ) !struct { data: []f32, rate: u32 } {
-    if (target_rate == 0 or target_rate == src_rate or pcm.len == 0) {
+    if (src_rate == 0 or target_rate == 0 or target_rate == src_rate or pcm.len == 0) {
         return .{ .data = try allocator.dupe(f32, pcm), .rate = src_rate };
     }
     const resampled = try tensor.spectral.resampleSinc(allocator, pcm, src_rate, target_rate, 16);
@@ -122,15 +122,16 @@ pub fn encode(
     sample_rate: u32,
     format: OutputFormat,
 ) ![]u8 {
+    const sr: u32 = if (sample_rate == 0) 24000 else sample_rate;
     switch (format) {
         .wav_s16 => {
-            var frame = try audio.AudioFrame.init(allocator, pcm.len, .s16le, 1, sample_rate);
+            var frame = try audio.AudioFrame.init(allocator, pcm.len, .s16le, 1, sr);
             defer frame.deinit();
             for (pcm, 0..) |s, i| frame.setSampleF32(i, 0, sanitizeSample(s));
             return audio.wav.encode(allocator, &frame);
         },
         .wav_f32 => {
-            var frame = try audio.AudioFrame.init(allocator, pcm.len, .f32le, 1, sample_rate);
+            var frame = try audio.AudioFrame.init(allocator, pcm.len, .f32le, 1, sr);
             defer frame.deinit();
             for (pcm, 0..) |s, i| frame.setSampleF32(i, 0, sanitizeSample(s));
             return audio.wav.encode(allocator, &frame);
@@ -141,12 +142,12 @@ pub fn encode(
             for (pcm, 0..) |s, i| {
                 samples_i32[i] = @as(i32, sampleToI16(s));
             }
-            var writer = try audio.FlacWriter.init(allocator, 1, sample_rate, 16);
+            var writer = try audio.FlacWriter.init(allocator, 1, sr, 16);
             defer writer.deinit();
             try writer.writeSamples(samples_i32);
             return writer.finalize();
         },
-        .wav_adpcm => return encodeImaAdpcmWav(allocator, pcm, sample_rate),
+        .wav_adpcm => return encodeImaAdpcmWav(allocator, pcm, sr),
         .pcm_s16 => {
             const out = try allocator.alloc(u8, pcm.len * 2);
             for (pcm, 0..) |s, i| {
@@ -164,7 +165,7 @@ pub fn encode(
             return out;
         },
         .aiff => {
-            var frame = try audio.AudioFrame.init(allocator, pcm.len, .s16le, 1, sample_rate);
+            var frame = try audio.AudioFrame.init(allocator, pcm.len, .s16le, 1, sr);
             defer frame.deinit();
             for (pcm, 0..) |s, i| frame.setSampleF32(i, 0, sanitizeSample(s));
             return audio.aiff.encode(allocator, &frame);

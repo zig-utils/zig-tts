@@ -24,7 +24,7 @@ pub fn processChain(
     spec: FxSpec,
     override_reverb_wet: ?f32,
 ) !struct { pcm: []f32, report: MasterReport } {
-    if (input.len == 0) {
+    if (input.len == 0 or sample_rate == 0) {
         return .{
             .pcm = try allocator.alloc(f32, 0),
             .report = .{ .integrated_lufs = -70.0, .true_peak_db = -100.0, .gain_applied_db = 0.0 },
@@ -99,6 +99,7 @@ pub fn processChain(
                     tape.setWarmth(0.35);
                     tape.setWowFlutter(0.0, 0.0); // Zero pitch wobble on spoken dialogue
                     for (buf) |*s| s.* = tape.processSample(s.*);
+                    audio.processing.removeDcOffset(buf, 0.995);
                 },
                 .tube => {
                     const drive = 1.0 + spec.saturation_drive * 2.5;
