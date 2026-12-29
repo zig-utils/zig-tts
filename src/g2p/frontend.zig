@@ -374,6 +374,21 @@ fn tryEnglishMorphology(allocator: std.mem.Allocator, lower: []const u8, opts: F
             return try std.fmt.allocPrint(allocator, "{s}{s}", .{ s_ipa, suf });
         }
     }
+    // -ies plural/3sg ("armies" -> "army" + /z/) and -ied past ("carried" -> "carry" + /d/)
+    if (lower.len >= 5 and std.mem.endsWith(u8, lower, "ies")) {
+        const y_stem = try std.fmt.allocPrint(allocator, "{s}y", .{lower[0 .. lower.len - 3]});
+        defer allocator.free(y_stem);
+        if (lookupLexicons(y_stem, opts)) |s_ipa| {
+            return try std.fmt.allocPrint(allocator, "{s}z", .{s_ipa});
+        }
+    }
+    if (lower.len >= 5 and std.mem.endsWith(u8, lower, "ied")) {
+        const y_stem = try std.fmt.allocPrint(allocator, "{s}y", .{lower[0 .. lower.len - 3]});
+        defer allocator.free(y_stem);
+        if (lookupLexicons(y_stem, opts)) |s_ipa| {
+            return try std.fmt.allocPrint(allocator, "{s}d", .{s_ipa});
+        }
+    }
     // Plural / 3sg -es and -s with /ɪz, s, z/ assimilation
     if (lower.len >= 4 and std.mem.endsWith(u8, lower, "es")) {
         if (lookupLexicons(lower[0 .. lower.len - 2], opts)) |s_ipa| {
@@ -401,6 +416,21 @@ fn tryEnglishMorphology(allocator: std.mem.Allocator, lower: []const u8, opts: F
         if (lower.len >= d.suf.len + 3 and std.mem.endsWith(u8, lower, d.suf)) {
             if (try lookupEnglishStem(allocator, lower[0 .. lower.len - d.suf.len], opts)) |s_ipa| {
                 return try std.fmt.allocPrint(allocator, "{s}{s}", .{ s_ipa, d.ipa });
+            }
+        }
+    }
+    // Productive English prefixes (`un-`, `re-`, `dis-`, `over-`, `under-`)
+    const prefixes = [_]struct { pre: []const u8, ipa: []const u8 }{
+        .{ .pre = "under", .ipa = "ˌʌndəɹ" },
+        .{ .pre = "over", .ipa = "ˌoʊvəɹ" },
+        .{ .pre = "dis", .ipa = "dɪs" },
+        .{ .pre = "un", .ipa = "ʌn" },
+        .{ .pre = "re", .ipa = "ɹiː" },
+    };
+    for (prefixes) |p| {
+        if (lower.len >= p.pre.len + 3 and std.mem.startsWith(u8, lower, p.pre)) {
+            if (lookupLexicons(lower[p.pre.len..], opts)) |s_ipa| {
+                return try std.fmt.allocPrint(allocator, "{s}{s}", .{ p.ipa, s_ipa });
             }
         }
     }
@@ -494,4 +524,13 @@ test "frontend phonemizes Settlers III lore, English morphology, and German comp
     var de_spell = try phonemize(a, "<say-as interpret-as=\"characters\">Z3</say-as>", .{ .locale = .de });
     defer de_spell.deinit(a);
     try std.testing.expectEqualStrings("tsɛt dʁaɪ", de_spell.full_ipa);
+
+    // UTF-8 capitalized French lexicon hit (`Égyptiens`) and English prefix/ies morphology (`armies`, `rebuild`)
+    var fr_cap = try phonemize(a, "Égyptiens!", .{ .locale = .fr });
+    defer fr_cap.deinit(a);
+    try std.testing.expect(std.mem.indexOf(u8, fr_cap.full_ipa, "e.ʒip.sjɛ̃") != null);
+
+    var morph = try phonemize(a, "armies rebuild", .{ .locale = .en });
+    defer morph.deinit(a);
+    try std.testing.expect(std.mem.indexOf(u8, morph.full_ipa, "ɹiːbɪld") != null);
 }

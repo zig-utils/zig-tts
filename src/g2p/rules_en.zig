@@ -12,10 +12,14 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
     errdefer out.deinit(allocator);
     if (word.len == 0) return out.toOwnedSlice(allocator);
 
-    // Add primary stress mark on multi-syllable words
+    // Add primary stress mark on multi-syllable words (excluding silent final 'e' unless syllabic -le)
+    const count_end: usize = if (word.len > 2 and word[word.len - 1] == 'e' and !isVowel(word[word.len - 2]) and word[word.len - 2] != 'l')
+        word.len - 1
+    else
+        word.len;
     var vowel_groups: usize = 0;
     var prev_v = false;
-    for (word) |c| {
+    for (word[0..count_end]) |c| {
         const v = isVowel(c);
         if (v and !prev_v) vowel_groups += 1;
         prev_v = v;
@@ -65,6 +69,26 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
         if (std.mem.startsWith(u8, rem, "ight")) {
             try out.appendSlice(allocator, "aɪt");
             i += 4;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "igh")) {
+            try out.appendSlice(allocator, "aɪ");
+            i += 3;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "alk") and (i + 3 == word.len or !isVowel(word[i + 3]))) {
+            try out.appendSlice(allocator, "ɔːk");
+            i += 3;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "all") and i + 3 == word.len and word.len >= 4) {
+            try out.appendSlice(allocator, "ɔːl");
+            i += 3;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "age") and i + 3 == word.len and word.len > 4) {
+            try out.appendSlice(allocator, "ɪdʒ");
+            i += 3;
             continue;
         }
         if (std.mem.startsWith(u8, rem, "tch")) {
@@ -202,6 +226,21 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
                 i += 2;
                 continue;
             }
+            if (std.mem.eql(u8, d, "gn") and (i == 0 or i + 2 == word.len)) {
+                try out.appendSlice(allocator, "n");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "ps") and i == 0) {
+                try out.appendSlice(allocator, "s");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "ey") and i + 2 == word.len) {
+                try out.appendSlice(allocator, "i");
+                i += 2;
+                continue;
+            }
             if (std.mem.eql(u8, d, "ee") or std.mem.eql(u8, d, "ea") or std.mem.eql(u8, d, "ie")) {
                 try out.appendSlice(allocator, "iː");
                 i += 2;
@@ -309,4 +348,12 @@ test "rules_en converts common English patterns" {
     const w = try wordToIpa(a, "knight");
     defer a.free(w);
     try std.testing.expectEqualStrings("naɪt", w);
+
+    const w2 = try wordToIpa(a, "stalk");
+    defer a.free(w2);
+    try std.testing.expectEqualStrings("stɔːk", w2);
+
+    const w3 = try wordToIpa(a, "gnome");
+    defer a.free(w3);
+    try std.testing.expectEqualStrings("noʊm", w3);
 }

@@ -51,6 +51,11 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             i += 2;
             continue;
         }
+        if (std.mem.startsWith(u8, rem, "œu")) {
+            try out.appendSlice(allocator, "œ");
+            i += 3;
+            continue;
+        }
         if (std.mem.startsWith(u8, rem, "œ")) {
             try out.appendSlice(allocator, "œ");
             i += 2;
@@ -142,6 +147,11 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
                 i += 2;
                 continue;
             }
+            if (std.mem.eql(u8, d, "ui")) {
+                try out.appendSlice(allocator, "ɥi");
+                i += 2;
+                continue;
+            }
             if (std.mem.eql(u8, d, "ai") or std.mem.eql(u8, d, "ei")) {
                 try out.appendSlice(allocator, "ɛ");
                 i += 2;
@@ -189,6 +199,8 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             continue;
         }
 
+        const next_soft_e = (next == 'e' or next == 'i' or next == 'y' or
+            (i + 2 < word.len and word[i + 1] == 0xC3 and (word[i + 2] == 0xA9 or word[i + 2] == 0xA8 or word[i + 2] == 0xAA or word[i + 2] == 0xAB or word[i + 2] == 0xAE or word[i + 2] == 0xAF)));
         switch (c) {
             'a' => try out.appendSlice(allocator, "a"),
             'e' => try out.appendSlice(allocator, "ə"),
@@ -196,10 +208,10 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             'o' => try out.appendSlice(allocator, "ɔ"),
             'u' => try out.appendSlice(allocator, "y"),
             'b' => try out.appendSlice(allocator, "b"),
-            'c' => try out.appendSlice(allocator, if (next == 'e' or next == 'i' or next == 'y') "s" else "k"),
+            'c' => try out.appendSlice(allocator, if (next_soft_e) "s" else "k"),
             'd' => try out.appendSlice(allocator, "d"),
             'f' => try out.appendSlice(allocator, "f"),
-            'g' => try out.appendSlice(allocator, if (next == 'e' or next == 'i' or next == 'y') "ʒ" else "ɡ"),
+            'g' => try out.appendSlice(allocator, if (next_soft_e) "ʒ" else "ɡ"),
             'h' => {},
             'j' => try out.appendSlice(allocator, "ʒ"),
             'k', 'q' => try out.appendSlice(allocator, "k"),
@@ -209,8 +221,9 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             'p' => try out.appendSlice(allocator, "p"),
             'r' => try out.appendSlice(allocator, "ʁ"),
             's' => {
-                const intervocalic = (i > 0 and isAsciiVowel(word[i - 1]) and isAsciiVowel(next));
-                try out.appendSlice(allocator, if (intervocalic) "z" else "s");
+                const prev_v = (i > 0 and (isAsciiVowel(word[i - 1]) or word[i - 1] >= 0x80));
+                const next_v = (isAsciiVowel(next) or next >= 0x80);
+                try out.appendSlice(allocator, if (prev_v and next_v) "z" else "s");
             },
             't' => try out.appendSlice(allocator, "t"),
             'v' => try out.appendSlice(allocator, "v"),
@@ -229,4 +242,12 @@ test "rules_fr converts French nasals and silent finals" {
     const w = try wordToIpa(a, "château");
     defer a.free(w);
     try std.testing.expectEqualStrings("ʃato", w);
+
+    const w2 = try wordToIpa(a, "général");
+    defer a.free(w2);
+    try std.testing.expect(std.mem.startsWith(u8, w2, "ʒe"));
+
+    const w3 = try wordToIpa(a, "nuit");
+    defer a.free(w3);
+    try std.testing.expectEqualStrings("nɥi", w3);
 }

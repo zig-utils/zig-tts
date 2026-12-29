@@ -26,8 +26,12 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
     const should_stress = (v_groups >= 2);
 
     var i: usize = 0;
+    var stressed = false;
     while (i < word.len) {
-        if (should_stress and i == stress_pos) try out.appendSlice(allocator, "ˈ");
+        if (should_stress and !stressed and i >= stress_pos) {
+            try out.appendSlice(allocator, "ˈ");
+            stressed = true;
+        }
         const rem = word[i..];
 
         // Suffixes & foreign loan endings
@@ -160,6 +164,11 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             i += 2;
             continue;
         }
+        if (std.mem.startsWith(u8, rem, "nk")) {
+            try out.appendSlice(allocator, "ŋk");
+            i += 2;
+            continue;
+        }
         if (std.mem.startsWith(u8, rem, "ck")) {
             try out.appendSlice(allocator, "k");
             i += 2;
@@ -175,12 +184,12 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             i += 2;
             continue;
         }
-        if (i == 0 and std.mem.startsWith(u8, rem, "st")) {
+        if ((i == 0 or (stress_pos > 0 and i == stress_pos)) and std.mem.startsWith(u8, rem, "st")) {
             try out.appendSlice(allocator, "ʃt");
             i += 2;
             continue;
         }
-        if (i == 0 and std.mem.startsWith(u8, rem, "sp")) {
+        if ((i == 0 or (stress_pos > 0 and i == stress_pos)) and std.mem.startsWith(u8, rem, "sp")) {
             try out.appendSlice(allocator, "ʃp");
             i += 2;
             continue;
@@ -226,8 +235,9 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             'p' => try out.appendSlice(allocator, "p"),
             'r' => try out.appendSlice(allocator, "ʁ"),
             's' => {
-                const before_vowel = (next == 'a' or next == 'e' or next == 'i' or next == 'o' or next == 'u');
-                try out.appendSlice(allocator, if (i == 0 and before_vowel) "z" else "s");
+                const before_vowel = (next == 'a' or next == 'e' or next == 'i' or next == 'o' or next == 'u' or next >= 0x80);
+                const after_vowel = (i > 0 and (word[i - 1] == 'a' or word[i - 1] == 'e' or word[i - 1] == 'i' or word[i - 1] == 'o' or word[i - 1] == 'u' or word[i - 1] >= 0x80));
+                try out.appendSlice(allocator, if ((i == 0 or after_vowel) and before_vowel) "z" else "s");
             },
             't' => try out.appendSlice(allocator, "t"),
             'v' => try out.appendSlice(allocator, "f"),
@@ -247,4 +257,16 @@ test "rules_de handles German sch, ch, and Auslautverhaertung" {
     const w = try wordToIpa(a, "stein");
     defer a.free(w);
     try std.testing.expectEqualStrings("ʃtaɪn", w);
+
+    const w2 = try wordToIpa(a, "verstehen");
+    defer a.free(w2);
+    try std.testing.expect(std.mem.indexOf(u8, w2, "ˈʃt") != null);
+
+    const w3 = try wordToIpa(a, "rose");
+    defer a.free(w3);
+    try std.testing.expect(std.mem.indexOf(u8, w3, "z") != null);
+
+    const w4 = try wordToIpa(a, "dank");
+    defer a.free(w4);
+    try std.testing.expectEqualStrings("daŋk", w4);
 }

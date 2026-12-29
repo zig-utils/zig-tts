@@ -686,11 +686,21 @@ pub const Lexicon = struct {
         }
     }
 
+    /// Attach an integrity-checked `.zlex` binary dictionary (validates Wyhash once on attach).
+    pub fn attachZlex(self: *Lexicon, bytes: []const u8, take_ownership: bool) !void {
+        if (!ZlexReader.validate(bytes)) return error.InvalidLexicon;
+        if (self.zlex_owned) {
+            if (self.zlex_bytes) |old| self.allocator.free(@constCast(old));
+        }
+        self.zlex_bytes = bytes;
+        self.zlex_owned = take_ownership;
+    }
+
     /// Lookup order: user/game override -> attached `.zlex` binary dictionary -> embedded core table.
     pub fn lookup(self: *const Lexicon, locale: Locale, lower_word: []const u8) ?[]const u8 {
         if (self.mapForConst(locale).get(lower_word)) |v| return v;
         if (self.zlex_bytes) |zb| {
-            if (ZlexReader.lookup(zb, lower_word)) |v| return v;
+            if (ZlexReader.lookupUnchecked(zb, lower_word)) |v| return v;
         }
         return lookupCore(locale, lower_word);
     }
@@ -708,9 +718,31 @@ pub fn lookupCore(locale: Locale, lower_word: []const u8) ?[]const u8 {
     return null;
 }
 
+/// Lowercase ASCII plus UTF-8 Latin-1 / French `Œ` uppercase letters (`Ä/Ö/Ü/É/È/Ê/À/Â/Ô/Ù/Û/Î/Ç/Œ`)
+/// in a single linear pass with exact byte length preservation.
 pub fn asciiLowerAlloc(allocator: std.mem.Allocator, s: []const u8) ![]u8 {
     const out = try allocator.alloc(u8, s.len);
-    for (s, 0..) |c, i| out[i] = std.ascii.toLower(c);
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = s[i];
+        if (c == 0xC3 and i + 1 < s.len) {
+            const b = s[i + 1];
+            // U+00C0..U+00DE (except U+00D7 multiplication sign) -> U+00E0..U+00FE
+            out[i] = 0xC3;
+            out[i + 1] = if (b >= 0x80 and b <= 0x9E and b != 0x97) b + 0x20 else b;
+            i += 2;
+            continue;
+        }
+        if (c == 0xC5 and i + 1 < s.len and s[i + 1] == 0x92) {
+            // U+0152 'Œ' -> U+0153 'œ'
+            out[i] = 0xC5;
+            out[i + 1] = 0x93;
+            i += 2;
+            continue;
+        }
+        out[i] = std.ascii.toLower(c);
+        i += 1;
+    }
     return out;
 }
 
@@ -746,10 +778,16 @@ pub const ZlexReader = struct {
 
     pub fn lookup(bytes: []const u8, lower_key: []const u8) ?[]const u8 {
         if (!validate(bytes)) return null;
+        return lookupUnchecked(bytes, lower_key);
+    }
+
+    /// Fast O(log N) binary-search lookup assuming `validate(bytes)` already passed on load/attach.
+    pub fn lookupUnchecked(bytes: []const u8, lower_key: []const u8) ?[]const u8 {
+        if (bytes.len < header_size) return null;
         const count: usize = std.mem.readInt(u32, bytes[16..20], .little);
         const table_off: usize = @intCast(std.mem.readInt(u64, bytes[24..32], .little));
         const str_off: usize = @intCast(std.mem.readInt(u64, bytes[32..40], .little));
-        if (count == 0) return null;
+        if (count == 0 or table_off < header_size or str_off > bytes.len or table_off + count * rec_size > str_off) return null;
 
         var lo: usize = 0;
         var hi: usize = count;
@@ -828,4 +866,17 @@ test "ZlexReader build and binary-search lookup round-trip" {
     try std.testing.expectEqualStrings("ˈleɪʃəm", ZlexReader.lookup(blob, "latium").?);
     try std.testing.expectEqualStrings("ˈæmfəɹə", ZlexReader.lookup(blob, "amphora").?);
     try std.testing.expect(ZlexReader.lookup(blob, "missing") == null);
+
+    var lex = Lexicon.init(a);
+    defer lex.deinit();
+    try lex.attachZlex(blob, false);
+    try std.testing.expectEqualStrings("ˈzɛfəɹ", lex.lookup(.en, "zephyr").?);
+
+    // UTF-8 Latin-1 case folding for German/French capitalized words
+    const low_de = try asciiLowerAlloc(a, "Über-Öl-Ärger");
+    defer a.free(low_de);
+    try std.testing.expectEqualStrings("über-öl-ärger", low_de);
+    const low_fr = try asciiLowerAlloc(a, "Égyptiens-Œuvre-Ça");
+    defer a.free(low_fr);
+    try std.testing.expectEqualStrings("égyptiens-œuvre-ça", low_fr);
 }
