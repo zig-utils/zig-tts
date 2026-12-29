@@ -39,8 +39,22 @@ fn cpuid(leaf: u32, subleaf: u32) [4]u32 {
     return .{ eax, ebx, ecx, edx };
 }
 
+fn xgetbv(xcr: u32) u64 {
+    var eax: u32 = undefined;
+    var edx: u32 = undefined;
+    asm volatile ("xgetbv"
+        : [eax] "={eax}" (eax),
+          [edx] "={edx}" (edx),
+        : [xcr] "{ecx}" (xcr),
+    );
+    return (@as(u64, edx) << 32) | eax;
+}
+
 fn detectX86() Variant {
     if (builtin.cpu.arch != .x86_64) return .baseline;
+    const max_leaf = cpuid(0, 0)[0];
+    if (max_leaf < 1) return .baseline;
+
     const leaf1 = cpuid(1, 0);
     const ecx1 = leaf1[2];
     const has_v2 = (ecx1 >> 0) & 1 == 1 and // sse3
@@ -49,10 +63,25 @@ fn detectX86() Variant {
         (ecx1 >> 20) & 1 == 1 and // sse4.2
         (ecx1 >> 23) & 1 == 1; // popcnt
     if (!has_v2) return .baseline;
+
+    // x86-64-v3 requires OS-enabled AVX state (OSXSAVE + XCR0 XMM/YMM), AVX, FMA, F16C,
+    // MOVBE, AVX2, BMI1, BMI2, and LZCNT (extended leaf 0x80000001).
+    const has_osxsave = (ecx1 >> 27) & 1 == 1;
+    const has_avx = has_osxsave and ((ecx1 >> 28) & 1 == 1) and ((xgetbv(0) & 0x6) == 0x6);
+    const has_fma = (ecx1 >> 12) & 1 == 1;
+    const has_movbe = (ecx1 >> 22) & 1 == 1;
+    const has_f16c = (ecx1 >> 29) & 1 == 1;
+    if (!has_avx or !has_fma or !has_movbe or !has_f16c or max_leaf < 7) return .x86_64_v2;
+
+    const max_ext_leaf = cpuid(0x8000_0000, 0)[0];
+    const has_lzcnt = max_ext_leaf >= 0x8000_0001 and ((cpuid(0x8000_0001, 0)[2] >> 5) & 1 == 1);
+    if (!has_lzcnt) return .x86_64_v2;
+
     const leaf7 = cpuid(7, 0);
     const ebx7 = leaf7[1];
-    const has_avx = (ecx1 >> 28) & 1 == 1;
-    const has_v3 = has_avx and (ebx7 >> 5) & 1 == 1 and (ebx7 >> 3) & 1 == 1 and (ebx7 >> 8) & 1 == 1; // avx2, bmi1, bmi2
+    const has_v3 = ((ebx7 >> 5) & 1 == 1) and // avx2
+        ((ebx7 >> 3) & 1 == 1) and // bmi1
+        ((ebx7 >> 8) & 1 == 1); // bmi2
     if (!has_v3) return .x86_64_v2;
     const has_sha = (ebx7 >> 29) & 1 == 1;
     return if (has_sha) .x86_64_v3_sha else .x86_64_v3;
