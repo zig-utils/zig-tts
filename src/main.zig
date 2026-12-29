@@ -135,6 +135,7 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     var speed: f32 = 0.0;
     var pitch: f32 = 0.0;
     var sample_rate: u32 = 0;
+    var pause_scale_opt: ?f32 = null;
     var seed: u64 = 1;
     var apply_fx: bool = true;
     var strict_markup: bool = false;
@@ -168,6 +169,9 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
         } else if (std.mem.eql(u8, a, "--pitch") and i + 1 < args.len) {
             i += 1;
             pitch = try std.fmt.parseFloat(f32, args[i]);
+        } else if (std.mem.eql(u8, a, "--pause-scale") and i + 1 < args.len) {
+            i += 1;
+            pause_scale_opt = try std.fmt.parseFloat(f32, args[i]);
         } else if ((std.mem.eql(u8, a, "--sample-rate") or std.mem.eql(u8, a, "-r")) and i + 1 < args.len) {
             i += 1;
             sample_rate = try std.fmt.parseInt(u32, args[i], 10);
@@ -208,6 +212,7 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     defer engine.deinit();
     var v = try loadVoiceAuto(gpa, io, &engine, voice_id);
     defer v.deinit(gpa);
+    if (pause_scale_opt) |ps| v.prosody.pause_scale = std.math.clamp(ps, 0.25, 4.0);
 
     var res = try engine.synthesize(&v, input_text, .{
         .engine = eng_pref,
@@ -264,6 +269,55 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
 
 fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []const []const u8) !void {
     const sub: []const u8 = if (args.len > 0) args[0] else "list";
+    if (std.mem.eql(u8, sub, "similar") and args.len >= 2) {
+        var limit: usize = 5;
+        var as_json = false;
+        var i: usize = 2;
+        while (i < args.len) : (i += 1) {
+            if (std.mem.eql(u8, args[i], "--limit") and i + 1 < args.len) {
+                i += 1;
+                limit = @max(1, @min(30, try std.fmt.parseInt(usize, args[i], 10)));
+            } else if (std.mem.eql(u8, args[i], "--json")) {
+                as_json = true;
+            }
+        }
+        var engine = try tts.TtsEngine.init(gpa, .{});
+        defer engine.deinit();
+        var src_v = try loadVoiceAuto(gpa, io, &engine, args[1]);
+        defer src_v.deinit(gpa);
+        const src_style = src_v.styleForLength(0) orelse return error.InvalidVoice;
+
+        const Ranked = struct { id: []const u8, name: []const u8, sim: f32 };
+        var ranked: [tts.voice.presets.builtin_presets.len]Ranked = undefined;
+        var count: usize = 0;
+        for (tts.voice.presets.builtin_presets) |p| {
+            if (std.ascii.eqlIgnoreCase(p.id, src_v.id)) continue;
+            var cand = engine.loadPresetVoice(p.id) catch continue;
+            defer cand.deinit(gpa);
+            const cs = cand.styleForLength(0) orelse continue;
+            ranked[count] = .{ .id = p.id, .name = p.name, .sim = tts.voice.blend.cosineSimilarity(src_style, cs) };
+            count += 1;
+        }
+        std.mem.sort(Ranked, ranked[0..count], {}, struct {
+            fn gt(_: void, a: Ranked, b: Ranked) bool {
+                return a.sim > b.sim;
+            }
+        }.gt);
+        const n = @min(limit, count);
+        if (as_json) {
+            try out.writeByte('[');
+            for (ranked[0..n], 0..) |r, idx| {
+                if (idx > 0) try out.writeByte(',');
+                try out.print("{{\"id\":\"{s}\",\"name\":\"{s}\",\"cosine_similarity\":{d:.4}}}", .{ r.id, r.name, r.sim });
+            }
+            try out.writeAll("]\n");
+        } else {
+            for (ranked[0..n]) |r| {
+                try out.print("{s:<24} {d:>6.1}%  {s}\n", .{ r.id, r.sim * 100.0, r.name });
+            }
+        }
+        return;
+    }
     if (std.mem.eql(u8, sub, "aliases")) {
         var as_json = false;
         for (args[1..]) |a| {
@@ -791,14 +845,33 @@ fn cmdServe(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
 fn cmdModels(gpa: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, out: *std.Io.Writer, args: []const []const u8) !void {
     const sub: []const u8 = if (args.len > 0) args[0] else "list";
     if (std.mem.eql(u8, sub, "list")) {
-        for (tts.model.hub.catalog) |p| {
-            try out.print("{s:<20} {s:<8} {s:<10} {d:>4} MB  {s}\n", .{
-                p.alias,
-                p.engine,
-                p.license,
-                p.approx_mb,
-                p.description,
-            });
+        var as_json = false;
+        for (args[1..]) |a| {
+            if (std.mem.eql(u8, a, "--json")) as_json = true;
+        }
+        if (as_json) {
+            try out.writeByte('[');
+            for (tts.model.hub.catalog, 0..) |p, idx| {
+                if (idx > 0) try out.writeByte(',');
+                try out.print("{{\"alias\":\"{s}\",\"engine\":\"{s}\",\"locale\":\"{s}\",\"license\":\"{s}\",\"approx_mb\":{d}}}", .{
+                    p.alias,
+                    p.engine,
+                    p.locale,
+                    p.license,
+                    p.approx_mb,
+                });
+            }
+            try out.writeAll("]\n");
+        } else {
+            for (tts.model.hub.catalog) |p| {
+                try out.print("{s:<20} {s:<8} {s:<10} {d:>4} MB  {s}\n", .{
+                    p.alias,
+                    p.engine,
+                    p.license,
+                    p.approx_mb,
+                    p.description,
+                });
+            }
         }
         return;
     }
@@ -826,8 +899,26 @@ fn cmdModels(gpa: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.M
         return;
     }
     if (std.mem.eql(u8, sub, "verify") and args.len >= 2) {
+        var expected: ?[]const u8 = null;
+        var i: usize = 2;
+        while (i < args.len) : (i += 1) {
+            if (std.mem.eql(u8, args[i], "--sha256") and i + 1 < args.len) {
+                i += 1;
+                expected = args[i];
+            } else if (expected == null and args[i].len == 64) {
+                expected = args[i];
+            }
+        }
         const hex = try tts.model.hub.fileSha256Hex(io, args[1]);
-        try out.print("{s}  {s}\n", .{ hex, args[1] });
+        if (expected) |exp| {
+            if (!std.ascii.eqlIgnoreCase(&hex, exp)) {
+                try out.print("MISMATCH {s}\n  expected: {s}\n  actual:   {s}\n", .{ args[1], exp, hex });
+                return error.ChecksumMismatch;
+            }
+            try out.print("OK {s}  {s}\n", .{ hex, args[1] });
+        } else {
+            try out.print("{s}  {s}\n", .{ hex, args[1] });
+        }
         return;
     }
     if (std.mem.eql(u8, sub, "quantize") and args.len >= 2) {

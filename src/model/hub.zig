@@ -70,7 +70,7 @@ pub const catalog = [_]ModelPreset{
 
 pub fn findPreset(alias: []const u8) ?ModelPreset {
     for (catalog) |p| {
-        if (std.mem.eql(u8, p.alias, alias)) return p;
+        if (std.ascii.eqlIgnoreCase(p.alias, alias)) return p;
     }
     return null;
 }
