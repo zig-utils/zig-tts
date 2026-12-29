@@ -240,6 +240,19 @@ pub const TtsEngine = struct {
         });
         defer g2p.deinit(self.allocator);
 
+        return self.synthesizeSegmentsInternal(voice, locale, g2p.segments, g2p.full_ipa, opts, clock_io, t_start);
+    }
+
+    fn synthesizeSegmentsInternal(
+        self: *const TtsEngine,
+        voice: *const Voice,
+        locale: Locale,
+        segments: []const frontend.PhonemeSegment,
+        full_ipa: []const u8,
+        opts: SynthOptions,
+        clock_io: std.Io,
+        t_start: std.Io.Timestamp,
+    ) !AudioResult {
         // 2. Resolve effective prosody + named style override
         const eff = voice.effectiveProsody(opts.style);
         const speed = if (opts.speed > 0.0) opts.speed else eff.prosody.speaking_rate;
@@ -266,7 +279,7 @@ pub const TtsEngine = struct {
         switch (chosen) {
             .kokoro => {
                 const km = &self.kokoro_model.?;
-                const ids = try vocab.encodeKokoroTokens(self.allocator, g2p.full_ipa);
+                const ids = try vocab.encodeKokoroTokens(self.allocator, full_ipa);
                 defer self.allocator.free(ids);
                 const fallback_style = blend.deterministicBaseStyle(voice.id);
                 const bank_style = km.lookupVoiceStyle(voice.id, ids.len) orelse (if (voice.blends.len == 1) km.lookupVoiceStyle(voice.blends[0].voice_id, ids.len) else null);
@@ -283,9 +296,9 @@ pub const TtsEngine = struct {
             .vits => {
                 const vm = &self.vits_model.?;
                 const ids = if (vm.piper_config) |*pc|
-                    try pc.encodeIpa(self.allocator, g2p.full_ipa)
+                    try pc.encodeIpa(self.allocator, full_ipa)
                 else
-                    try vocab.encodeKokoroTokens(self.allocator, g2p.full_ipa);
+                    try vocab.encodeKokoroTokens(self.allocator, full_ipa);
                 defer self.allocator.free(ids);
                 raw_pcm = try vm.synthesize(self.allocator, ids, .{
                     .length_scale = 1.0 / math.clamp(speed, 0.4, 2.5),
@@ -296,7 +309,7 @@ pub const TtsEngine = struct {
                 native_sr = if (vm.piper_config) |pc| pc.sample_rate else vits.sample_rate;
             },
             .formant, .auto => {
-                raw_pcm = try formant.synthesizeSegments(self.allocator, g2p.segments, .{
+                raw_pcm = try formant.synthesizeSegments(self.allocator, segments, .{
                     .base_f0_hz = voice.formant.base_f0_hz,
                     .formant_shift = eff.prosody.formant_shift,
                     .open_quotient = math.clamp(voice.formant.open_quotient + voice.traits.breathiness * 0.16, 0.38, 0.80),
@@ -329,7 +342,7 @@ pub const TtsEngine = struct {
         const final_audio = try master.resampleMonoIfNeeded(self.allocator, mastered_pcm, native_sr, opts.sample_rate);
         errdefer self.allocator.free(final_audio.data);
 
-        const ipa_copy = try self.allocator.dupe(u8, g2p.full_ipa);
+        const ipa_copy = try self.allocator.dupe(u8, full_ipa);
         errdefer self.allocator.free(ipa_copy);
 
         const elapsed_ns = t_start.durationTo(std.Io.Clock.awake.now(clock_io)).nanoseconds;
@@ -352,8 +365,9 @@ pub const TtsEngine = struct {
         };
     }
 
-    /// Low-latency clause-by-clause streaming synthesis: delivers mastered PCM chunks as soon
-    /// as each clause finishes synthesizing. Returning `false` from `cb` cancels remaining clauses.
+    /// Low-latency clause-by-clause streaming synthesis: phonemizes once (preserving multi-sentence
+    /// SSML/markup without double-normalization) and delivers mastered PCM chunks per clause.
+    /// Returning `false` from `cb` cancels remaining clauses.
     pub fn synthesizeStream(
         self: *const TtsEngine,
         voice: *const Voice,
@@ -368,22 +382,58 @@ pub const TtsEngine = struct {
         }
         const locale = opts.locale orelse voice.locale;
 
-        const norm = try @import("../g2p/normalize.zig").normalizeText(self.allocator, text, locale);
-        defer self.allocator.free(norm);
-        const clauses = try @import("../g2p/normalize.zig").splitClauses(self.allocator, norm, 280);
-        defer {
-            for (clauses) |c| self.allocator.free(c.text);
-            self.allocator.free(clauses);
+        var voice_lex: ?lexicon_mod.Lexicon = null;
+        defer if (voice_lex) |*vl| vl.deinit();
+        if (voice.lexicon_json) |lj| {
+            var vl = lexicon_mod.Lexicon.init(self.allocator);
+            vl.loadJson(lj, locale) catch {};
+            voice_lex = vl;
         }
 
+        var g2p = try frontend.phonemize(self.allocator, text, .{
+            .locale = locale,
+            .strict_markup = opts.strict_markup,
+            .max_clause_chars = 280,
+            .lexicon = if (voice_lex) |*vl| vl else null,
+            .secondary_lexicon = &self.global_lexicon,
+        });
+        defer g2p.deinit(self.allocator);
+
+        // Group segments into speech chunks (absorbing trailing pause segments into their preceding speech chunk)
+        const ChunkRange = struct { start: usize, end: usize, primary: usize };
+        var ranges: std.ArrayList(ChunkRange) = .empty;
+        defer ranges.deinit(self.allocator);
+        var idx: usize = 0;
+        while (idx < g2p.segments.len) {
+            if (g2p.segments[idx].ipa.len == 0) {
+                idx += 1;
+                continue;
+            }
+            const start = idx;
+            const primary = idx;
+            idx += 1;
+            while (idx < g2p.segments.len and g2p.segments[idx].ipa.len == 0) : (idx += 1) {}
+            try ranges.append(self.allocator, .{ .start = start, .end = idx, .primary = primary });
+        }
+
+        const clock_io = std.Io.Threaded.global_single_threaded.io();
         var delivered: usize = 0;
-        for (clauses, 0..) |clause, ci| {
-            var res = try self.synthesize(voice, clause.text, opts);
+        for (ranges.items, 0..) |r, ci| {
+            const t_start = std.Io.Clock.awake.now(clock_io);
+            var res = try self.synthesizeSegmentsInternal(
+                voice,
+                locale,
+                g2p.segments[r.start..r.end],
+                g2p.segments[r.primary].ipa,
+                opts,
+                clock_io,
+                t_start,
+            );
             defer res.deinit(self.allocator);
             delivered += 1;
             const keep_going = cb(ctx, .{
                 .clause_index = ci,
-                .total_clauses = clauses.len,
+                .total_clauses = ranges.items.len,
                 .samples = res.samples,
                 .sample_rate = res.sample_rate,
                 .ipa = res.ipa,
@@ -416,4 +466,23 @@ test "TtsEngine synthesizes Settlers III characters and blended custom voices of
     var c_res = try eng.synthesize(&custom, "Raise the watchtowers!", .{});
     defer c_res.deinit(a);
     try std.testing.expect(c_res.samples.len > 6000);
+
+    // Streaming with strict multi-sentence SSML + early cancellation
+    const Counter = struct {
+        count: usize = 0,
+        stop_after: usize = 99,
+        fn cb(raw: *anyopaque, chunk: StreamChunk) bool {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            self.count += 1;
+            if (chunk.samples.len == 0) return false;
+            return self.count < self.stop_after;
+        }
+    };
+    var ctr = Counter{};
+    const n_full = try eng.synthesizeStream(&jupiter, "<speak><prosody rate=\"90%\">Salve, Governor! Raise the watchtowers! Victory is ours.</prosody></speak>", .{ .strict_markup = true }, @ptrCast(&ctr), Counter.cb);
+    try std.testing.expectEqual(@as(usize, 3), n_full);
+
+    var ctr2 = Counter{ .stop_after = 1 };
+    const n_cancel = try eng.synthesizeStream(&jupiter, "First clause! Second clause! Third clause.", .{}, @ptrCast(&ctr2), Counter.cb);
+    try std.testing.expectEqual(@as(usize, 1), n_cancel);
 }
