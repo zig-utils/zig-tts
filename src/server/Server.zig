@@ -172,6 +172,15 @@ fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, re
             handleVoiceExportPreset(state, vid, want_json, res);
             return;
         }
+        if (std.mem.endsWith(u8, rest, "/similar")) {
+            const vid = rest[0 .. rest.len - "/similar".len];
+            const lim: usize = if (queryParam(req.target, "limit")) |ls|
+                @max(1, @min(30, std.fmt.parseInt(usize, ls, 10) catch 5))
+            else
+                5;
+            handleVoiceSimilar(state, vid, lim, res);
+            return;
+        }
         if (std.mem.endsWith(u8, rest, "/similarity")) {
             const vid = rest[0 .. rest.len - "/similarity".len];
             const other = queryParam(req.target, "with") orelse {
@@ -861,6 +870,7 @@ const openapi_spec_json: []const u8 =
     \\"/api/voices/{id}/audition":{"get":{"summary":"Synthesize a quick WAV audition sample for a voice"}},
     \\"/api/voices/{id}/export":{"get":{"summary":"Download a .zvoice pack or ?format=json .voice.json recipe"}},
     \\"/api/voices/{id}/similarity":{"get":{"summary":"Compute 256-dim style cosine similarity against ?with={otherId}"}},
+    \\"/api/voices/{id}/similar":{"get":{"summary":"Find top-K nearest built-in voices by style cosine similarity (?limit=5)"}},
     \\"/api/voice/validate":{"post":{"summary":"Validate a .voice.json or .zvoice pack and return canonical JSON"}},
     \\"/api/phonemize":{"post":{"summary":"Pure-Zig EN/DE/FR G2P IPA transcription"}},
     \\"/api/preview":{"post":{"summary":"Synthesize from an inline .voice.json recipe"}},
@@ -882,6 +892,53 @@ fn handleListAliases(res: *http.Response) void {
         out.appendSlice(res.gpa, pair) catch return;
     }
     out.appendSlice(res.gpa, "}\n") catch return;
+    res.status = 200;
+    res.content_type = "application/json; charset=utf-8";
+    res.writeBody(out.items) catch {};
+}
+
+fn handleVoiceSimilar(state: *AppState, id_a: []const u8, limit: usize, res: *http.Response) void {
+    var va = resolveVoiceSpec(state, id_a) catch {
+        writeError(res, 404, "Unknown source voice preset");
+        return;
+    };
+    defer va.deinit(state.allocator);
+    const sa = va.styleForLength(0) orelse {
+        writeError(res, 400, "Voice has no style embedding");
+        return;
+    };
+
+    const Ranked = struct { id: []const u8, name: []const u8, sim: f32 };
+    var items: [tts.voice.presets.builtin_presets.len]Ranked = undefined;
+    var count: usize = 0;
+    for (tts.voice.presets.builtin_presets) |p| {
+        if (std.ascii.eqlIgnoreCase(p.id, va.id)) continue;
+        var cand = state.engine.loadPresetVoice(p.id) catch continue;
+        defer cand.deinit(state.allocator);
+        const sb = cand.styleForLength(0) orelse continue;
+        items[count] = .{ .id = p.id, .name = p.name, .sim = tts.voice.blend.cosineSimilarity(sa, sb) };
+        count += 1;
+    }
+    std.mem.sort(Ranked, items[0..count], {}, struct {
+        fn gt(_: void, a: Ranked, b: Ranked) bool {
+            return a.sim > b.sim;
+        }
+    }.gt);
+
+    const n = @min(limit, count);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(res.gpa);
+    out.append(res.gpa, '[') catch return;
+    for (items[0..n], 0..) |r, idx| {
+        if (idx > 0) out.append(res.gpa, ',') catch return;
+        const entry = std.fmt.allocPrint(res.gpa, "{{\"id\":\"{s}\",\"name\":\"{s}\",\"cosine_similarity\":{d:.4}}}", .{
+            r.id,
+            r.name,
+            r.sim,
+        }) catch return;
+        out.appendSlice(res.gpa, entry) catch return;
+    }
+    out.appendSlice(res.gpa, "]\n") catch return;
     res.status = 200;
     res.content_type = "application/json; charset=utf-8";
     res.writeBody(out.items) catch {};
@@ -934,7 +991,14 @@ fn writeMethodNotAllowed(res: *http.Response, allow: []const u8) void {
 }
 
 fn addAudioHeaders(res: *http.Response, audio_res: *const tts.AudioResult) void {
+    const st = tts.fx.master.analyzePcm(audio_res.samples, audio_res.sample_rate);
     if (std.fmt.allocPrint(res.gpa, "X-TTS-LUFS: {d:.1}", .{audio_res.lufs})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    if (std.fmt.allocPrint(res.gpa, "X-TTS-RMS-dB: {d:.1}", .{st.rms_db})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    if (std.fmt.allocPrint(res.gpa, "X-TTS-Duration-Sec: {d:.3}", .{st.duration_sec})) |hdr| {
         res.addHeader(hdr) catch {};
     } else |_| {}
     if (std.fmt.allocPrint(res.gpa, "X-TTS-True-Peak-dB: {d:.2}", .{audio_res.true_peak_db})) |hdr| {
