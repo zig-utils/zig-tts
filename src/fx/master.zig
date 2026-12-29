@@ -47,6 +47,49 @@ pub const OutputFormat = enum {
     }
 };
 
+pub const AudioStats = struct {
+    rms_db: f32,
+    peak_db: f32,
+    duration_sec: f64,
+    clipped_samples: usize,
+    silence_ratio: f32,
+};
+
+/// Compute fast quality telemetry (RMS dBFS, peak dBFS, duration, clipped count, silence ratio)
+/// on a float32 PCM buffer.
+pub fn analyzePcm(pcm: []const f32, sample_rate: u32) AudioStats {
+    if (pcm.len == 0 or sample_rate == 0) {
+        return .{
+            .rms_db = -100.0,
+            .peak_db = -100.0,
+            .duration_sec = 0.0,
+            .clipped_samples = 0,
+            .silence_ratio = 1.0,
+        };
+    }
+    var sq: f64 = 0.0;
+    var peak: f32 = 0.0;
+    var clipped: usize = 0;
+    var silent: usize = 0;
+    for (pcm) |raw| {
+        const s: f32 = if (math.isFinite(raw)) raw else 0.0;
+        const a = @abs(s);
+        sq += @as(f64, s) * @as(f64, s);
+        if (a > peak) peak = a;
+        if (a >= 0.999) clipped += 1;
+        if (a < 0.002) silent += 1;
+    }
+    const n_f: f64 = @floatFromInt(pcm.len);
+    const rms: f64 = @sqrt(sq / n_f);
+    return .{
+        .rms_db = if (rms > 1e-9) @floatCast(20.0 * @log10(rms)) else -100.0,
+        .peak_db = if (peak > 1e-9) 20.0 * @log10(peak) else -100.0,
+        .duration_sec = n_f / @as(f64, @floatFromInt(sample_rate)),
+        .clipped_samples = clipped,
+        .silence_ratio = @floatCast(@as(f64, @floatFromInt(silent)) / n_f),
+    };
+}
+
 /// Anti-aliased Kaiser-windowed sinc resampling (`zig-tensor.spectral.resampleSinc`)
 /// whenever `target_rate != 0 and target_rate != src_rate`.
 pub fn resampleMonoIfNeeded(
@@ -254,4 +297,10 @@ test "encode produces valid WAV, FLAC, IMA-ADPCM, and PCM bytes" {
     try std.testing.expectEqual(@as(usize, 8), s16.len);
     try std.testing.expectEqual(@as(i16, 0), std.mem.readInt(i16, s16[0..2], .little));
     try std.testing.expectEqual(@as(i16, 16384), std.mem.readInt(i16, s16[6..8], .little));
+
+    const st = analyzePcm(&pcm, 24000);
+    try std.testing.expect(st.peak_db < -7.0 and st.peak_db > -9.0);
+    try std.testing.expect(st.rms_db < st.peak_db);
+    try std.testing.expectEqual(@as(usize, 0), st.clipped_samples);
+    try std.testing.expect(st.silence_ratio < 0.1);
 }

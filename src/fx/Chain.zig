@@ -289,4 +289,15 @@ test "processChain masters audio cleanly within ceiling" {
     defer a.free(res.pcm);
     try std.testing.expect(res.pcm.len > 0);
     try std.testing.expect(res.report.true_peak_db <= -0.95);
+
+    // Bypass mode (`enabled = false`) still normalizes/clamps safely without reverb tail
+    const dry = try processChain(a, &raw, 24000, .{
+        .enabled = false,
+        .trim_silence = false,
+        .loudness_lufs = -16.0,
+        .true_peak_db = -1.0,
+    }, null);
+    defer a.free(dry.pcm);
+    try std.testing.expectEqual(raw.len, dry.pcm.len);
+    try std.testing.expect(dry.report.true_peak_db <= -0.95);
 }
