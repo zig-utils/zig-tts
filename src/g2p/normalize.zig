@@ -76,6 +76,93 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
             i += 3;
             continue;
         }
+        // Unicode math/comparison operators (`±`, `×`, `÷`, `≈`, `≤`, `≥`)
+        if (std.mem.startsWith(u8, input[i..], "±")) {
+            try out.appendSlice(allocator, switch (locale) {
+                .en => " plus or minus ",
+                .de => " plus minus ",
+                .fr => " plus ou moins ",
+            });
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, input[i..], "×")) {
+            try out.appendSlice(allocator, switch (locale) {
+                .en => " times ",
+                .de => " mal ",
+                .fr => " fois ",
+            });
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, input[i..], "÷")) {
+            try out.appendSlice(allocator, switch (locale) {
+                .en => " divided by ",
+                .de => " geteilt durch ",
+                .fr => " divisé par ",
+            });
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, input[i..], "≈")) {
+            try out.appendSlice(allocator, switch (locale) {
+                .en => " approximately ",
+                .de => " ungefähr ",
+                .fr => " environ ",
+            });
+            i += 3;
+            continue;
+        }
+        if (std.mem.startsWith(u8, input[i..], "≤")) {
+            try out.appendSlice(allocator, switch (locale) {
+                .en => " less than or equal to ",
+                .de => " kleiner gleich ",
+                .fr => " inférieur ou égal à ",
+            });
+            i += 3;
+            continue;
+        }
+        if (std.mem.startsWith(u8, input[i..], "≥")) {
+            try out.appendSlice(allocator, switch (locale) {
+                .en => " greater than or equal to ",
+                .de => " größer gleich ",
+                .fr => " supérieur ou égal à ",
+            });
+            i += 3;
+            continue;
+        }
+        // Strip http(s):// scheme prefix on URLs so domains speak cleanly
+        if (std.mem.startsWith(u8, input[i..], "https://") or std.mem.startsWith(u8, input[i..], "http://")) {
+            const scheme_len: usize = if (input[i + 4] == 's') 8 else 7;
+            if (out.items.len > 0 and !std.ascii.isWhitespace(out.items[out.items.len - 1])) try out.append(allocator, ' ');
+            i += scheme_len;
+            continue;
+        }
+        // Spoken `@` in email addresses (`user@example.com` -> `user at example dot com`)
+        if (input[i] == '@' and i > 0 and i + 1 < input.len and std.ascii.isAlphanumeric(input[i - 1]) and std.ascii.isAlphanumeric(input[i + 1])) {
+            try out.appendSlice(allocator, switch (locale) {
+                .en => " at ",
+                .de => " at ",
+                .fr => " arobase ",
+            });
+            i += 1;
+            continue;
+        }
+        // Spoken domain dot (`example.com`, `zig-tts.dev` where flanked by ASCII letters and short TLD)
+        if (input[i] == '.' and i > 0 and i + 2 < input.len and std.ascii.isAlphanumeric(input[i - 1]) and std.ascii.isAlphabetic(input[i + 1])) {
+            var tld_end = i + 1;
+            while (tld_end < input.len and std.ascii.isAlphabetic(input[tld_end])) : (tld_end += 1) {}
+            const tld = input[i + 1 .. tld_end];
+            if (isCommonTld(tld) and (tld_end == input.len or !std.ascii.isAlphanumeric(input[tld_end]))) {
+                try out.appendSlice(allocator, switch (locale) {
+                    .en => " dot ",
+                    .de => " Punkt ",
+                    .fr => " point ",
+                });
+                i += 1;
+                continue;
+            }
+        }
         if (input[i] == '-' and i + 1 < input.len and std.ascii.isDigit(input[i + 1]) and (i == 0 or !std.ascii.isAlphanumeric(input[i - 1]))) {
             if (out.items.len > 0 and !std.ascii.isWhitespace(out.items[out.items.len - 1])) try out.append(allocator, ' ');
             try out.appendSlice(allocator, switch (locale) {
@@ -138,6 +225,54 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
                     digits += 1;
                 }
                 if (out.items.len > 0 and !std.ascii.isWhitespace(out.items[out.items.len - 1])) try out.append(allocator, ' ');
+                // Check for scale shorthand (`$1.5M`, `$2K`, `€3.2B`)
+                var k_cur = j;
+                var frac_start: usize = 0;
+                var frac_end: usize = 0;
+                if (k_cur + 1 < input.len and (input[k_cur] == '.' or input[k_cur] == dec_sep) and std.ascii.isDigit(input[k_cur + 1])) {
+                    frac_start = k_cur + 1;
+                    k_cur += 1;
+                    while (k_cur < input.len and std.ascii.isDigit(input[k_cur])) : (k_cur += 1) {}
+                    frac_end = k_cur;
+                }
+                const scale_char: u8 = if (k_cur < input.len) std.ascii.toUpper(input[k_cur]) else 0;
+                const has_scale = (scale_char == 'K' or scale_char == 'M' or scale_char == 'B') and
+                    (k_cur + 1 == input.len or !std.ascii.isAlphanumeric(input[k_cur + 1]));
+                if (has_scale) {
+                    try appendNumber(&out, allocator, whole, locale);
+                    if (frac_end > frac_start) {
+                        try out.appendSlice(allocator, switch (locale) {
+                            .en => " point",
+                            .de => " Komma",
+                            .fr => " virgule",
+                        });
+                        for (input[frac_start..@min(frac_end, frac_start + 4)]) |dc| {
+                            try out.append(allocator, ' ');
+                            try appendNumber(&out, allocator, dc - '0', locale);
+                        }
+                    }
+                    const scale_word: []const u8 = switch (scale_char) {
+                        'K' => switch (locale) {
+                            .en => " thousand ",
+                            .de => " tausend ",
+                            .fr => " mille ",
+                        },
+                        'M' => switch (locale) {
+                            .en => " million ",
+                            .de => " Millionen ",
+                            .fr => " millions ",
+                        },
+                        else => switch (locale) {
+                            .en => " billion ",
+                            .de => " Milliarden ",
+                            .fr => " milliards ",
+                        },
+                    };
+                    try out.appendSlice(allocator, scale_word);
+                    try out.appendSlice(allocator, unit_plur);
+                    i = k_cur + 1;
+                    continue;
+                }
                 try appendNumber(&out, allocator, whole, locale);
                 try out.append(allocator, ' ');
                 try out.appendSlice(allocator, if (whole == 1) unit_sing else unit_plur);
@@ -252,10 +387,22 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
                             (std.ascii.eqlIgnoreCase(input[k_sp .. k_sp + 2], "am") or std.ascii.eqlIgnoreCase(input[k_sp .. k_sp + 2], "pm")) and
                             (k_sp + 2 == input.len or !std.ascii.isAlphabetic(input[k_sp + 2])));
                         try appendNumber(&out, allocator, whole, locale);
-                        if (mins == 0 and locale == .en and !has_ampm) {
+                        if (locale == .de) {
+                            try out.appendSlice(allocator, " Uhr");
+                            if (mins > 0) {
+                                try out.append(allocator, ' ');
+                                try appendNumber(&out, allocator, mins, locale);
+                            }
+                        } else if (locale == .fr) {
+                            try out.appendSlice(allocator, if (whole == 1) " heure" else " heures");
+                            if (mins > 0) {
+                                try out.append(allocator, ' ');
+                                try appendNumber(&out, allocator, mins, locale);
+                            }
+                        } else if (mins == 0 and !has_ampm) {
                             try out.appendSlice(allocator, " o'clock");
                         } else if (mins > 0) {
-                            if (mins < 10 and locale == .en) try out.appendSlice(allocator, " oh ") else try out.append(allocator, ' ');
+                            if (mins < 10) try out.appendSlice(allocator, " oh ") else try out.append(allocator, ' ');
                             try appendNumber(&out, allocator, mins, locale);
                         }
                         if (has_ampm) {
@@ -969,4 +1116,38 @@ fn matchUnitSuffix(s: []const u8, singular: bool, locale: Locale) ?AbbrevMatch {
         }
     }
     return null;
+}
+
+fn isCommonTld(tld: []const u8) bool {
+    const tlds = [_][]const u8{
+        "com", "org", "net", "dev", "io", "ai", "app", "gov", "edu", "co", "de", "fr", "uk", "eu", "gg", "sh", "me", "tv",
+    };
+    for (tlds) |t| {
+        if (std.ascii.eqlIgnoreCase(tld, t)) return true;
+    }
+    return false;
+}
+
+test "normalizeText handles currency scales, DE/FR times, math symbols, emails, and URLs" {
+    const a = std.testing.allocator;
+    const s1 = try normalizeText(a, "Budget is $1.5M and €2K.", .en);
+    defer a.free(s1);
+    try std.testing.expect(std.mem.indexOf(u8, s1, "one point five million dollars") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s1, "two thousand euros") != null);
+
+    const s2 = try normalizeText(a, "Treffen um 14:30 oder 9:00.", .de);
+    defer a.free(s2);
+    try std.testing.expect(std.mem.indexOf(u8, s2, "vierzehn Uhr dreißig") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s2, "neun Uhr") != null);
+
+    const s3 = try normalizeText(a, "Rendez-vous à 9:00.", .fr);
+    defer a.free(s3);
+    try std.testing.expect(std.mem.indexOf(u8, s3, "neuf heures") != null);
+
+    const s4 = try normalizeText(a, "Email team@zig-tts.dev or visit https://example.org (±2×3).", .en);
+    defer a.free(s4);
+    try std.testing.expect(std.mem.indexOf(u8, s4, "team at zig-tts dot dev") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s4, "example dot org") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s4, "plus or minus") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s4, "times") != null);
 }
