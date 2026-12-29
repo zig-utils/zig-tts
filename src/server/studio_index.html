@@ -43,7 +43,10 @@
 <body>
   <header>
     <h1>zig-tts Voice Designer Studio</h1>
-    <span class="badge">30 Built-In Voices &middot; Live IPA &middot; Stereo Scene Mixer &middot; Mic Cloning</span>
+    <div class="row">
+      <span class="badge">30 Built-In Voices &middot; Live IPA &middot; Stereo Scene Mixer &middot; Mic Cloning</span>
+      <a href="/openapi.json" target="_blank" rel="noopener" style="color:var(--muted);font-size:12px;text-decoration:none;border:1px solid var(--border);padding:3px 9px;border-radius:999px;">OpenAPI</a>
+    </div>
   </header>
   <main>
     <section class="panel">
@@ -83,6 +86,7 @@
         <label>Age: <span id="lblAge">0.35</span><input id="sAge" type="range" min="-1" max="1" step="0.05" value="0.35" /></label>
         <label>Rasp / Grit: <span id="lblRasp">0.18</span><input id="sRasp" type="range" min="0" max="1" step="0.02" value="0.18" /></label>
         <label>Breathiness: <span id="lblBreath">0.08</span><input id="sBreath" type="range" min="0" max="1" step="0.02" value="0.08" /></label>
+        <label>Pause Scale: <span id="lblPause">1.00</span><input id="sPause" type="range" min="0.4" max="2.5" step="0.05" value="1.00" /></label>
       </div>
       <label>Signature Sample Line
         <select id="samplePicker">
@@ -101,7 +105,9 @@
         <button class="chip" data-ins=" <pause 350ms> ">+pause</button>
         <button class="chip" data-ins=" <emphasis>word</emphasis> ">+emphasis</button>
         <button class="chip" data-ins=' <prosody rate="85%" pitch="-2st">dramatic</prosody> '>+prosody</button>
+        <button class="chip" data-ins=' <prosody volume="+3dB">bold</prosody> '>+volume</button>
         <button class="chip" data-ins=' <say-as interpret-as="characters">S3</say-as> '>+spell-out</button>
+        <button class="chip" data-ins=" <p>New paragraph.</p> ">+paragraph</button>
         <button class="chip" data-ins=" [Salve](/ˈsalweɪ/) ">+IPA</button>
       </div>
       <label>Audition Text (live IPA preview updates as you type &middot; Cmd/Ctrl+Enter to synthesize)
@@ -115,6 +121,13 @@
         <button id="btnImportJson" class="secondary">Import JSON</button>
         <input id="importJsonFile" type="file" accept=".json,.voice.json" style="display:none;" />
         <button id="btnExportPack" class="secondary">.zvoice Pack</button>
+        <select id="exportFmt" style="width:auto;padding:6px 8px;font-size:12px;" title="Export audio format">
+          <option value="wav">WAV</option>
+          <option value="flac">FLAC</option>
+          <option value="aiff">AIFF</option>
+          <option value="adpcm">ADPCM</option>
+        </select>
+        <button id="btnExportAudio" class="secondary">Download Audio</button>
         <button id="btnCopyCurl" class="chip">Copy curl</button>
         <button id="btnCopyBun" class="chip">Copy Bun FFI</button>
         <span id="status" style="color:var(--muted);font-size:12px;"></span>
@@ -143,7 +156,10 @@
       </label>
 
       <hr style="border-color:var(--border);margin:10px 0;" />
-      <h2>3-Voice SLERP Blend Mixer</h2>
+      <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+        <h2 style="margin:0;">3-Voice SLERP Blend Mixer</h2>
+        <span id="blendSim" style="font-size:11px;color:var(--accent2);" title="Cosine similarity between Voice 1 and Voice 2"></span>
+      </div>
       <div class="blend-row"><select id="blendV1"></select><input id="blendW1" type="range" min="0" max="1" step="0.05" value="0.60" /></div>
       <div class="blend-row"><select id="blendV2"></select><input id="blendW2" type="range" min="0" max="1" step="0.05" value="0.40" /></div>
       <div class="blend-row"><select id="blendV3"></select><input id="blendW3" type="range" min="0" max="1" step="0.05" value="0.00" /></div>
@@ -174,7 +190,7 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
     let voices = [], activeId = 'settlers.jupiter', activeStyles = {}, depthVal = 0.65, warmthVal = 0.30, slotAUrl = null, lastBlobUrl = null, ipaTimer = null;
     const $ = id => document.getElementById(id);
     const bindSlider = (id, lbl) => $(id).addEventListener('input', () => $(lbl).textContent = $(id).value);
-    [['sPitch','lblPitch'],['sRate','lblRate'],['sFormant','lblFormant'],['sExpr','lblExpr'],['sAge','lblAge'],['sRasp','lblRasp'],['sBreath','lblBreath'],['sRev','lblRev'],['sLufs','lblLufs']].forEach(([a,b])=>bindSlider(a,b));
+    [['sPitch','lblPitch'],['sRate','lblRate'],['sFormant','lblFormant'],['sExpr','lblExpr'],['sAge','lblAge'],['sRasp','lblRasp'],['sBreath','lblBreath'],['sPause','lblPause'],['sRev','lblRev'],['sLufs','lblLufs']].forEach(([a,b])=>bindSlider(a,b));
 
     function setSlider(id, lbl, val) { $(id).value = val; $(lbl).textContent = String(val); }
     function syncPadDot() {
@@ -223,6 +239,7 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
       setSlider('sPitch', 'lblPitch', pr.pitch_semitones ?? 0);
       setSlider('sRate', 'lblRate', pr.speaking_rate ?? 1.0);
       setSlider('sFormant', 'lblFormant', pr.formant_shift ?? 1.0);
+      setSlider('sPause', 'lblPause', pr.pause_scale ?? 1.0);
       $('fxReverb').value = (fx.reverb && fx.reverb.preset) || 'none';
       setSlider('sRev', 'lblRev', (fx.reverb && fx.reverb.wet) ?? 0);
       setSlider('sLufs', 'lblLufs', fx.loudness_lufs ?? -16);
@@ -237,7 +254,7 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
         locale: $('vLocale').value,
         engine: 'auto',
         identity: { traits: { age: +$('sAge').value, depth: depthVal, warmth: warmthVal, rasp: +$('sRasp').value, breathiness: +$('sBreath').value, expressiveness: +$('sExpr').value } },
-        prosody: { speaking_rate: +$('sRate').value, pitch_semitones: +$('sPitch').value, formant_shift: +$('sFormant').value },
+        prosody: { speaking_rate: +$('sRate').value, pitch_semitones: +$('sPitch').value, formant_shift: +$('sFormant').value, pause_scale: +$('sPause').value },
         fx: { reverb: { preset: $('fxReverb').value, wet: +$('sRev').value }, divine_layer: { enabled: $('fxDivine').checked }, loudness_lufs: +$('sLufs').value }
       };
       if (Object.keys(activeStyles).length > 0) rec.styles = activeStyles;
@@ -290,6 +307,7 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
       setSlider('sAge', 'lblAge', rand(-0.6, 0.8, 0.05));
       setSlider('sRasp', 'lblRasp', rand(0, 0.45, 0.02));
       setSlider('sBreath', 'lblBreath', rand(0, 0.5, 0.02));
+      setSlider('sPause', 'lblPause', rand(0.75, 1.35, 0.05));
       const rev = pick(['none','small_room','medium_room','large_hall','cathedral','plate']);
       $('fxReverb').value = rev;
       setSlider('sRev', 'lblRev', rev === 'none' ? 0 : rand(0.08, 0.28, 0.02));
@@ -301,7 +319,15 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
       const cv = $('wave'), ctx = cv.getContext('2d');
       ctx.fillStyle = '#0b0f14'; ctx.fillRect(0, 0, cv.width, cv.height);
       if (buf.byteLength <= 44) return;
-      const samples = new Int16Array(buf, 44, Math.floor((buf.byteLength - 44) / 2));
+      const dv = new DataView(buf);
+      let dataOff = 44, dataLen = buf.byteLength - 44;
+      for (let off = 12; off + 8 <= buf.byteLength; ) {
+        const id = String.fromCharCode(dv.getUint8(off), dv.getUint8(off+1), dv.getUint8(off+2), dv.getUint8(off+3));
+        const sz = dv.getUint32(off + 4, true);
+        if (id === 'data') { dataOff = off + 8; dataLen = Math.min(sz, buf.byteLength - dataOff); break; }
+        off += 8 + sz + (sz & 1);
+      }
+      const samples = new Int16Array(buf, dataOff, Math.floor(dataLen / 2));
       const step = Math.max(1, Math.floor(samples.length / cv.width));
       ctx.strokeStyle = '#e8b34a'; ctx.lineWidth = 1.5; ctx.beginPath();
       const mid = cv.height / 2;
@@ -352,7 +378,22 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
       });
       const def = voices.find(v => v.id === activeId) || voices[0];
       if (def) hydrateFromVoice(def);
+      updateBlendSimilarity();
     }
+
+    async function updateBlendSimilarity() {
+      const a = $('blendV1').value, b = $('blendV2').value;
+      if (!a || !b) return;
+      try {
+        const res = await fetch(`/api/voices/${encodeURIComponent(a)}/similarity?with=${encodeURIComponent(b)}`);
+        if (res.ok) {
+          const j = await res.json();
+          $('blendSim').textContent = `V1↔V2 sim ${(j.cosine_similarity * 100).toFixed(0)}%`;
+        }
+      } catch {}
+    }
+    $('blendV1').addEventListener('change', updateBlendSimilarity);
+    $('blendV2').addEventListener('change', updateBlendSimilarity);
 
     function renderList() {
       const q = ($('voiceSearch').value || '').trim().toLowerCase();
@@ -486,6 +527,17 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
     $('btnExportPack').onclick = async () => {
       const res = await fetch('/api/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(currentRecipe()) });
       downloadBlob(await res.blob(), `${activeId}.zvoice`);
+    };
+    $('btnExportAudio').onclick = async () => {
+      const fmt = $('exportFmt').value || 'wav';
+      const ext = fmt === 'adpcm' ? 'wav' : fmt;
+      $('status').textContent = `Rendering ${fmt.toUpperCase()}...`;
+      const body = { voice: currentRecipe(), text: $('auditionText').value, sample_rate: +$('vSampleRate').value, format: fmt };
+      if ($('vStyle').value) body.style = $('vStyle').value;
+      const res = await fetch('/api/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (!res.ok) { $('status').textContent = 'Export error: ' + res.status; return; }
+      downloadBlob(await res.blob(), `${activeId}.${ext}`);
+      $('status').textContent = `Downloaded ${activeId}.${ext}`;
     };
     async function copySnippet(text, label) {
       try {
