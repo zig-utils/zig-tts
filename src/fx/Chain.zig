@@ -33,7 +33,14 @@ pub fn processChain(
 
     const rev_wet = override_reverb_wet orelse spec.reverb_wet;
     const has_reverb = (spec.enabled and spec.reverb_preset != .none and rev_wet > 0.005);
-    const tail_samples: usize = if (has_reverb) @as(usize, sample_rate) * 6 / 10 else 0; // 600ms reverb decay tail
+    const tail_ms: usize = if (!has_reverb) 0 else switch (spec.reverb_preset) {
+        .none => 0,
+        .small_room => 400,
+        .medium_room, .plate => 600,
+        .large_hall => 850,
+        .cathedral => 1100,
+    };
+    const tail_samples: usize = @as(usize, sample_rate) * tail_ms / 1000;
 
     var buf = try allocator.alloc(f32, input.len + tail_samples);
     defer allocator.free(buf);
@@ -242,8 +249,8 @@ fn applyDivineLayer(buf: []f32, sample_rate: u32, sub_db: f32, chorus_wet: f32) 
     const alpha_lp = 1.0 - @exp(-2.0 * math.pi * 210.0 / sr_f);
     const alpha_env = 1.0 - @exp(-2.0 * math.pi * 18.0 / sr_f);
 
-    // Fractional-delay micro-chorus ring buffer (max 42 ms, zero zipper artifacts)
-    const max_delay = 1024;
+    // Fractional-delay micro-chorus ring buffer (max ~42 ms at 48 kHz, zero zipper artifacts)
+    const max_delay = 2048;
     var ring: [max_delay]f32 = @splat(0.0);
     var rpos: usize = 0;
 

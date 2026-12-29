@@ -30,6 +30,7 @@ pub const CloneDiagnostics = struct {
     estimated_f0_hz: f32,
     spectral_centroid_hz: f32,
     refinement_loss: f32,
+    voiced_ratio: f32 = 0.0,
 };
 
 pub const CloneResult = struct {
@@ -66,6 +67,7 @@ pub fn cloneFromPcm(
     // 2. Estimate robust median fundamental F0 using YIN + subharmonic octave-error correction
     var f0_samples: std.ArrayList(f32) = .empty;
     defer f0_samples.deinit(allocator);
+    var total_windows: usize = 0;
     const win_len: usize = 2048;
     if (clip.len >= win_len) {
         var pd = try audio.PitchDetector.init(allocator, sample_rate, win_len, .yin);
@@ -74,6 +76,7 @@ pub fn cloneFromPcm(
         var pos: usize = 0;
         const hop: usize = 512;
         while (pos + win_len <= clip.len) : (pos += hop) {
+            total_windows += 1;
             const win = clip[pos .. pos + win_len];
             // Skip silent/unvoiced low-energy windows
             var rms_sq: f64 = 0.0;
@@ -111,13 +114,15 @@ pub fn cloneFromPcm(
     } else 135.0;
 
     // 3. Compute 80-bin Log-Mel spectrogram & attentive mean+std pooling (160-dim acoustic stats)
+    // Clamp fmax safely below Nyquist so 8 kHz / 11 kHz / 16 kHz recordings work cleanly
+    const mel_fmax: f32 = @min(8000.0, @as(f32, @floatFromInt(sample_rate)) * 0.48);
     const mel = try tensor.spectral.logMelSpectrogram(allocator, clip, sample_rate, .{
         .n_fft = 1024,
         .hop_length = 256,
         .win_length = 1024,
         .window = .hann,
         .center = true,
-    }, 80, 50.0, 8000.0, .slaney);
+    }, 80, 50.0, mel_fmax, .slaney);
     defer allocator.free(mel.data);
 
     var mel_mean: [80]f32 = @splat(0.0);
@@ -228,6 +233,11 @@ pub fn cloneFromPcm(
         .cloned = true,
     };
 
+    const voiced_ratio: f32 = if (total_windows > 0)
+        @as(f32, @floatFromInt(f0_samples.items.len)) / @as(f32, @floatFromInt(total_windows))
+    else
+        0.0;
+
     return .{
         .voice = v,
         .diagnostics = .{
@@ -235,6 +245,7 @@ pub fn cloneFromPcm(
             .estimated_f0_hz = est_f0,
             .spectral_centroid_hz = centroid_hz,
             .refinement_loss = final_loss,
+            .voiced_ratio = voiced_ratio,
         },
     };
 }
@@ -308,4 +319,15 @@ test "cloneFromPcm extracts speaker F0, style vector, and refines via AdamW" {
     try std.testing.expect(res.voice.cloned);
     try std.testing.expectEqual(@as(usize, 1), res.voice.style_rows);
     try std.testing.expectApproxEqAbs(@as(f32, 145.0), res.diagnostics.estimated_f0_hz, 8.0);
+    try std.testing.expect(res.diagnostics.voiced_ratio > 0.5);
+
+    // 8 kHz telephony audio must clone cleanly without exceeding Nyquist
+    var pcm_8k: [8000 * 2]f32 = undefined;
+    for (0..pcm_8k.len) |i| {
+        const t = @as(f32, @floatFromInt(i)) / 8000.0;
+        pcm_8k[i] = 0.4 * @sin(2.0 * math.pi * 160.0 * t);
+    }
+    var res_8k = try cloneFromPcm(a, &pcm_8k, 8000, .{ .name = "Tel", .id = "custom.tel" });
+    defer res_8k.voice.deinit(a);
+    try std.testing.expect(res_8k.voice.cloned);
 }
