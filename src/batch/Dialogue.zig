@@ -20,6 +20,7 @@ pub const DialogueTurn = struct {
     locale: ?vocab.Locale = null,
     speed: f32 = 0.0,
     pitch_semitones: f32 = 0.0,
+    seed: u64 = 1,
     pan: f32 = 0.0, // -1.0 (left) .. 0.0 (center) .. +1.0 (right)
     gain: f32 = 1.0,
     pause_after_ms: i32 = 320, // negative values overlap the next speaker slightly!
@@ -79,10 +80,11 @@ pub const DialogueResult = struct {
     /// Encode rendered mono or stereo dialogue into WAV (s16/f32), FLAC, or raw PCM (s16/f32).
     pub fn encodeFormat(self: *const DialogueResult, allocator: std.mem.Allocator, format: master.OutputFormat) ![]u8 {
         const ch = @max(@as(usize, self.channels), 1);
+        const sr: u32 = if (self.sample_rate == 0) 24000 else self.sample_rate;
         const frames = self.samples.len / ch;
         switch (format) {
             .wav_s16, .wav_f32 => {
-                var frame = try audio.AudioFrame.init(allocator, frames, if (format == .wav_f32) .f32le else .s16le, @intCast(ch), self.sample_rate);
+                var frame = try audio.AudioFrame.init(allocator, frames, if (format == .wav_f32) .f32le else .s16le, @intCast(ch), sr);
                 defer frame.deinit();
                 for (0..frames) |i| {
                     for (0..ch) |c| {
@@ -100,7 +102,7 @@ pub const DialogueResult = struct {
                     const clean = if (math.isFinite(s)) math.clamp(s, -1.0, 1.0) else 0.0;
                     samples_i32[i] = @intFromFloat(@round(clean * 32767.0));
                 }
-                var writer = try audio.FlacWriter.init(allocator, @intCast(ch), self.sample_rate, 16);
+                var writer = try audio.FlacWriter.init(allocator, @intCast(ch), sr, 16);
                 defer writer.deinit();
                 try writer.writeSamples(samples_i32);
                 return writer.finalize();
@@ -124,14 +126,14 @@ pub const DialogueResult = struct {
             },
             .wav_adpcm => {
                 // Downmix to mono if stereo since IMA-ADPCM encoder is mono
-                if (ch == 1) return master.encode(allocator, self.samples, self.sample_rate, .wav_adpcm);
+                if (ch == 1) return master.encode(allocator, self.samples, sr, .wav_adpcm);
                 const mono = try allocator.alloc(f32, frames);
                 defer allocator.free(mono);
                 for (0..frames) |i| mono[i] = (self.samples[i * 2] + self.samples[i * 2 + 1]) * 0.5;
-                return master.encode(allocator, mono, self.sample_rate, .wav_adpcm);
+                return master.encode(allocator, mono, sr, .wav_adpcm);
             },
             .aiff => {
-                var frame = try audio.AudioFrame.init(allocator, frames, .s16le, @intCast(ch), self.sample_rate);
+                var frame = try audio.AudioFrame.init(allocator, frames, .s16le, @intCast(ch), sr);
                 defer frame.deinit();
                 for (0..frames) |i| {
                     for (0..ch) |c| {
@@ -246,27 +248,32 @@ pub fn parseScriptJson(allocator: std.mem.Allocator, json_bytes: []const u8) !Di
         const style: ?[]u8 = if (o.get("style")) |sv| (if (sv == .string) try allocator.dupe(u8, sv.string) else null) else null;
         errdefer if (style) |s| allocator.free(s);
         const loc: ?vocab.Locale = if (o.get("locale")) |lv| (if (lv == .string) vocab.Locale.parse(lv.string) else null) else null;
-        const speed: f32 = if (o.get("speed")) |sv| switch (sv) {
+        const raw_speed: f32 = if (o.get("speed")) |sv| switch (sv) {
             .float => |f| @floatCast(f),
             .integer => |n| @floatFromInt(n),
             else => 0.0,
         } else 0.0;
+        const speed: f32 = if (math.isFinite(raw_speed) and raw_speed > 0.0) math.clamp(raw_speed, 0.4, 2.5) else 0.0;
         const pitch_v = o.get("pitch_semitones") orelse o.get("pitch");
-        const pitch_st: f32 = if (pitch_v) |pv| switch (pv) {
+        const raw_pitch: f32 = if (pitch_v) |pv| switch (pv) {
             .float => |f| @floatCast(f),
             .integer => |n| @floatFromInt(n),
             else => 0.0,
         } else 0.0;
-        const pan: f32 = if (o.get("pan")) |pv| switch (pv) {
-            .float => |f| math.clamp(@as(f32, @floatCast(f)), -1.0, 1.0),
-            .integer => |n| math.clamp(@as(f32, @floatFromInt(n)), -1.0, 1.0),
+        const pitch_st: f32 = if (math.isFinite(raw_pitch)) math.clamp(raw_pitch, -12.0, 12.0) else 0.0;
+        const seed: u64 = if (o.get("seed")) |sv| (if (sv == .integer and sv.integer > 0) @intCast(sv.integer) else 1) else 1;
+        const raw_pan: f32 = if (o.get("pan")) |pv| switch (pv) {
+            .float => |f| @floatCast(f),
+            .integer => |n| @floatFromInt(n),
             else => 0.0,
         } else 0.0;
-        const gain: f32 = if (o.get("gain")) |gv| switch (gv) {
-            .float => |f| math.clamp(@as(f32, @floatCast(f)), 0.1, 2.0),
-            .integer => |n| math.clamp(@as(f32, @floatFromInt(n)), 0.1, 2.0),
+        const pan: f32 = if (math.isFinite(raw_pan)) math.clamp(raw_pan, -1.0, 1.0) else 0.0;
+        const raw_gain: f32 = if (o.get("gain")) |gv| switch (gv) {
+            .float => |f| @floatCast(f),
+            .integer => |n| @floatFromInt(n),
             else => 1.0,
         } else 1.0;
+        const gain: f32 = if (math.isFinite(raw_gain)) math.clamp(raw_gain, 0.1, 2.0) else 1.0;
         const pause_ms: i32 = if (o.get("pause_after_ms")) |pv| (if (pv == .integer) @intCast(math.clamp(pv.integer, -800, 5000)) else 320) else 320;
 
         const voice_copy = try allocator.dupe(u8, vv.string);
@@ -284,6 +291,7 @@ pub fn parseScriptJson(allocator: std.mem.Allocator, json_bytes: []const u8) !Di
             .locale = loc,
             .speed = speed,
             .pitch_semitones = pitch_st,
+            .seed = seed,
             .pan = pan,
             .gain = gain,
             .pause_after_ms = pause_ms,
@@ -338,6 +346,7 @@ pub fn renderDialogueWithIo(
             const f = std.Io.Dir.cwd().openFile(io, turn.voice, .{}) catch return err;
             defer f.close(io);
             const st = f.stat(io) catch return err;
+            if (st.size == 0 or st.size > 16 * 1024 * 1024) return error.InvalidVoice;
             const raw = try allocator.alloc(u8, @intCast(st.size));
             defer allocator.free(raw);
             const n = try f.readPositionalAll(io, raw, 0);
@@ -351,6 +360,7 @@ pub fn renderDialogueWithIo(
             .style = turn.style,
             .speed = turn.speed,
             .pitch_semitones = turn.pitch_semitones,
+            .seed = turn.seed,
             .sample_rate = sr,
         });
         defer res.deinit(allocator);
@@ -394,13 +404,47 @@ pub fn renderDialogueWithIo(
         cursor_frame = if (next_i > 0) @intCast(next_i) else 0;
     }
 
-    // Soft safety ceiling limiter (-1.0 dBFS = 0.891) so overlapping banter never clips
+    // Per-channel brickwall peak limiter (-1.0 dBFS = 0.891) so overlapping banter never clips
+    // without dimming non-overlapping turns across the rest of the scene.
     const ceiling: f32 = 0.891;
     var peak: f32 = 0.0;
     for (mix.items) |s| peak = @max(peak, @abs(s));
     if (peak > ceiling) {
-        const scale = ceiling / peak;
-        for (mix.items) |*s| s.* *= scale;
+        if (ch == 1) {
+            var lim = audio.BrickwallLimiter.init(sr);
+            lim.setThreshold(-1.0);
+            lim.setCeiling(-1.0);
+            lim.setRelease(80.0);
+            lim.process(mix.items);
+        } else {
+            const total_frames = mix.items.len / 2;
+            const left = try allocator.alloc(f32, total_frames);
+            defer allocator.free(left);
+            const right = try allocator.alloc(f32, total_frames);
+            defer allocator.free(right);
+            for (0..total_frames) |i| {
+                left[i] = mix.items[i * 2];
+                right[i] = mix.items[i * 2 + 1];
+            }
+            var lim_l = audio.BrickwallLimiter.init(sr);
+            lim_l.setThreshold(-1.0);
+            lim_l.setCeiling(-1.0);
+            lim_l.setRelease(80.0);
+            lim_l.process(left);
+            var lim_r = audio.BrickwallLimiter.init(sr);
+            lim_r.setThreshold(-1.0);
+            lim_r.setCeiling(-1.0);
+            lim_r.setRelease(80.0);
+            lim_r.process(right);
+            for (0..total_frames) |i| {
+                mix.items[i * 2] = left[i];
+                mix.items[i * 2 + 1] = right[i];
+            }
+        }
+        for (mix.items) |*s| {
+            if (!math.isFinite(s.*)) s.* = 0.0;
+            s.* = math.clamp(s.*, -ceiling, ceiling);
+        }
     }
 
     return .{
