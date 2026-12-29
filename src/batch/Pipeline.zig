@@ -1,0 +1,366 @@
+//! Incremental Batch Game Asset Compiler (`tts batch`):
+//! Reads a JSON dialogue manifest, computes SHA-256 content-addressed cache keys per cue,
+//! skips unchanged assets, synthesizes & masters updated lines, writes multi-format audio files
+//! (`flac`, `wav`, `adpcm`), and emits a web/native cue `manifest.json`.
+const std = @import("std");
+const engine_mod = @import("../engine/Engine.zig");
+const voice_mod = @import("../voice/Voice.zig");
+const pack = @import("../voice/pack.zig");
+const vocab = @import("../g2p/vocab.zig");
+const master = @import("../fx/master.zig");
+
+pub const BatchEntry = struct {
+    id: []u8,
+    voice: []u8,
+    locale: ?vocab.Locale = null,
+    style: ?[]u8 = null,
+    text: []u8,
+};
+
+pub const BatchManifest = struct {
+    sample_rate: u32 = 24000,
+    formats: []master.OutputFormat,
+    out_dir: []u8,
+    manifest_out: []u8,
+    entries: []BatchEntry,
+
+    pub fn deinit(self: *BatchManifest, a: std.mem.Allocator) void {
+        a.free(self.formats);
+        a.free(self.out_dir);
+        a.free(self.manifest_out);
+        for (self.entries) |e| {
+            a.free(e.id);
+            a.free(e.voice);
+            if (e.style) |s| a.free(s);
+            a.free(e.text);
+        }
+        a.free(self.entries);
+        self.* = undefined;
+    }
+};
+
+pub const BatchSummary = struct {
+    total: usize = 0,
+    generated: usize = 0,
+    cached: usize = 0,
+    bytes_written: usize = 0,
+};
+
+pub fn parseManifest(allocator: std.mem.Allocator, json_bytes: []const u8) !BatchManifest {
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, json_bytes, .{}) catch return error.InvalidManifest;
+    defer parsed.deinit();
+    if (parsed.value != .object) return error.InvalidManifest;
+    const obj = parsed.value.object;
+
+    const sr: u32 = if (obj.get("sample_rate")) |v| (if (v == .integer and v.integer >= 8000 and v.integer <= 96000) @intCast(v.integer) else 24000) else 24000;
+    const out_dir = try allocator.dupe(u8, if (obj.get("out_dir")) |v| (if (v == .string) v.string else "voices_out") else "voices_out");
+    errdefer allocator.free(out_dir);
+    const manifest_out = try allocator.dupe(u8, if (obj.get("manifest_out")) |v| (if (v == .string) v.string else "voices_out/manifest.json") else "voices_out/manifest.json");
+    errdefer allocator.free(manifest_out);
+
+    var fmts: std.ArrayList(master.OutputFormat) = .empty;
+    errdefer fmts.deinit(allocator);
+    if (obj.get("formats")) |fv| {
+        if (fv == .array) {
+            for (fv.array.items) |it| {
+                if (it == .string) {
+                    if (master.OutputFormat.parse(it.string)) |f| {
+                        try fmts.append(allocator, f);
+                    } else |_| {}
+                }
+            }
+        }
+    }
+    if (fmts.items.len == 0) try fmts.append(allocator, .wav_s16);
+
+    const entries_v = obj.get("entries") orelse return error.InvalidManifest;
+    if (entries_v != .array) return error.InvalidManifest;
+
+    var entries: std.ArrayList(BatchEntry) = .empty;
+    errdefer {
+        for (entries.items) |e| {
+            allocator.free(e.id);
+            allocator.free(e.voice);
+            if (e.style) |s| allocator.free(s);
+            allocator.free(e.text);
+        }
+        entries.deinit(allocator);
+    }
+
+    for (entries_v.array.items) |item| {
+        if (item != .object) continue;
+        const eo = item.object;
+        const id_v = eo.get("id") orelse continue;
+        const voice_v = eo.get("voice") orelse continue;
+        const text_v = eo.get("text") orelse continue;
+        if (id_v != .string or voice_v != .string or text_v != .string) continue;
+        const loc: ?vocab.Locale = if (eo.get("locale")) |lv| (if (lv == .string) vocab.Locale.parse(lv.string) else null) else null;
+        const style: ?[]u8 = if (eo.get("style")) |sv| (if (sv == .string) try allocator.dupe(u8, sv.string) else null) else null;
+        try entries.append(allocator, .{
+            .id = try allocator.dupe(u8, id_v.string),
+            .voice = try allocator.dupe(u8, voice_v.string),
+            .locale = loc,
+            .style = style,
+            .text = try allocator.dupe(u8, text_v.string),
+        });
+    }
+
+    return .{
+        .sample_rate = sr,
+        .formats = try fmts.toOwnedSlice(allocator),
+        .out_dir = out_dir,
+        .manifest_out = manifest_out,
+        .entries = try entries.toOwnedSlice(allocator),
+    };
+}
+
+/// Compute a deterministic SHA-256 hex digest identifying a batch entry's exact synthesis inputs.
+pub fn entryCacheHex(entry: BatchEntry, voice_json: []const u8, sample_rate: u32) [64]u8 {
+    var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+    hasher.update("zig-tts-batch-v1|");
+    hasher.update(entry.id);
+    hasher.update("|");
+    hasher.update(entry.voice);
+    hasher.update("|");
+    if (entry.locale) |l| hasher.update(l.code());
+    hasher.update("|");
+    if (entry.style) |s| hasher.update(s);
+    hasher.update("|");
+    hasher.update(entry.text);
+    hasher.update("|");
+    hasher.update(voice_json);
+    var sr_bytes: [4]u8 = undefined;
+    std.mem.writeInt(u32, &sr_bytes, sample_rate, .little);
+    hasher.update(&sr_bytes);
+    var raw: [32]u8 = undefined;
+    hasher.final(&raw);
+    return std.fmt.bytesToHex(raw, .lower);
+}
+
+fn sanitizeFileId(allocator: std.mem.Allocator, id: []const u8) ![]u8 {
+    const out = try allocator.alloc(u8, id.len);
+    for (id, 0..) |c, i| {
+        out[i] = if (std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.') c else '_';
+    }
+    return out;
+}
+
+const CachedEntry = struct {
+    sha256: []const u8,
+    duration_ms: u32,
+    lufs: f32,
+};
+
+fn fileExistsNonEmpty(io: std.Io, path: []const u8) bool {
+    const f = std.Io.Dir.cwd().openFile(io, path, .{}) catch return false;
+    defer f.close(io);
+    const st = f.stat(io) catch return false;
+    return st.size > 0;
+}
+
+/// Run a complete incremental batch build, skipping unchanged cues via SHA-256 cache verification,
+/// writing encoded voice assets and `manifest.json`.
+pub fn runBatch(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    engine: *const engine_mod.TtsEngine,
+    manifest: *const BatchManifest,
+    engine_override: voice_mod.EnginePreference,
+) !BatchSummary {
+    return runBatchWithOptions(allocator, io, engine, manifest, engine_override, false);
+}
+
+pub fn runBatchWithOptions(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    engine: *const engine_mod.TtsEngine,
+    manifest: *const BatchManifest,
+    engine_override: voice_mod.EnginePreference,
+    force_rebuild: bool,
+) !BatchSummary {
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(io, manifest.out_dir);
+    if (std.fs.path.dirname(manifest.manifest_out)) |mdir| {
+        if (mdir.len > 0) try cwd.createDirPath(io, mdir);
+    }
+
+    // Load previous manifest.json if present for true incremental SHA-256 caching
+    var prev_doc: ?std.json.Parsed(std.json.Value) = null;
+    defer if (prev_doc) |*d| d.deinit();
+    var prev_raw: ?[]u8 = null;
+    defer if (prev_raw) |b| allocator.free(b);
+    var prev_cache = std.StringHashMap(CachedEntry).init(allocator);
+    defer prev_cache.deinit();
+
+    if (!force_rebuild) {
+        if (cwd.openFile(io, manifest.manifest_out, .{})) |pf| {
+            const st = pf.stat(io) catch null;
+            if (st) |s| {
+                if (s.size > 0 and s.size <= 32 * 1024 * 1024) {
+                    if (allocator.alloc(u8, @intCast(s.size))) |buf| {
+                        const rn = pf.readPositionalAll(io, buf, 0) catch 0;
+                        prev_raw = buf;
+                        if (rn > 0) {
+                            if (std.json.parseFromSlice(std.json.Value, allocator, buf[0..rn], .{})) |parsed| {
+                                prev_doc = parsed;
+                                if (parsed.value == .object) {
+                                    if (parsed.value.object.get("cues")) |cv| {
+                                        if (cv == .object) {
+                                            var cit = cv.object.iterator();
+                                            while (cit.next()) |kv| {
+                                                if (kv.value_ptr.* != .object) continue;
+                                                const co = kv.value_ptr.object;
+                                                const sha_v = co.get("sha256") orelse continue;
+                                                if (sha_v != .string) continue;
+                                                const dur_ms: u32 = if (co.get("durationMs")) |dv| (if (dv == .integer and dv.integer >= 0) @intCast(dv.integer) else 0) else 0;
+                                                const lufs: f32 = if (co.get("lufs")) |lv| switch (lv) {
+                                                    .float => |fl| @floatCast(fl),
+                                                    .integer => |ii| @floatFromInt(ii),
+                                                    else => -16.0,
+                                                } else -16.0;
+                                                prev_cache.put(kv.key_ptr.*, .{
+                                                    .sha256 = sha_v.string,
+                                                    .duration_ms = dur_ms,
+                                                    .lufs = lufs,
+                                                }) catch {};
+                                            }
+                                        }
+                                    }
+                                }
+                            } else |_| {}
+                        }
+                    } else |_| {}
+                }
+            }
+            pf.close(io);
+        } else |_| {}
+    }
+
+    var summary = BatchSummary{ .total = manifest.entries.len };
+    var out_json: std.ArrayList(u8) = .empty;
+    defer out_json.deinit(allocator);
+
+    try out_json.appendSlice(allocator, "{\n  \"schema\": \"zig-tts/cue-manifest/v1\",\n  \"cues\": {\n");
+
+    for (manifest.entries, 0..) |entry, idx| {
+        var voice = engine.loadPresetVoice(entry.voice) catch blk: {
+            const f = try cwd.openFile(io, entry.voice, .{});
+            defer f.close(io);
+            const st = try f.stat(io);
+            const raw = try allocator.alloc(u8, @intCast(st.size));
+            defer allocator.free(raw);
+            const n = try f.readPositionalAll(io, raw, 0);
+            break :blk try engine.loadVoiceBytes(raw[0..n]);
+        };
+        defer voice.deinit(allocator);
+
+        const vjson = try pack.writeVoiceJson(allocator, &voice);
+        defer allocator.free(vjson);
+        const hash_hex = entryCacheHex(entry, vjson, manifest.sample_rate);
+        const short_hash = hash_hex[0..16];
+        const safe_id = try sanitizeFileId(allocator, entry.id);
+        defer allocator.free(safe_id);
+
+        // Check incremental cache hit: matching SHA-256 AND every target format file exists on disk
+        var cache_hit: ?CachedEntry = null;
+        if (prev_cache.get(entry.id)) |ce| {
+            if (std.mem.eql(u8, ce.sha256, short_hash)) {
+                var all_present = true;
+                for (manifest.formats) |fmt| {
+                    const rel_name = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ safe_id, fmt.extension() });
+                    defer allocator.free(rel_name);
+                    const full_path = try std.fs.path.join(allocator, &.{ manifest.out_dir, rel_name });
+                    defer allocator.free(full_path);
+                    if (!fileExistsNonEmpty(io, full_path)) {
+                        all_present = false;
+                        break;
+                    }
+                }
+                if (all_present) cache_hit = ce;
+            }
+        }
+
+        if (idx > 0) try out_json.appendSlice(allocator, ",\n");
+        var line_buf: [512]u8 = undefined;
+
+        if (cache_hit) |hit| {
+            summary.cached += 1;
+            try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "    \"{s}\": {{\"voice\":\"{s}\",\"locale\":\"{s}\",\"durationMs\":{d},\"lufs\":{d:.1},\"sha256\":\"{s}\",\"files\":{{", .{
+                entry.id,
+                entry.voice,
+                (entry.locale orelse voice.locale).code(),
+                hit.duration_ms,
+                hit.lufs,
+                short_hash,
+            }));
+            for (manifest.formats, 0..) |fmt, fi| {
+                const rel_name = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ safe_id, fmt.extension() });
+                defer allocator.free(rel_name);
+                if (fi > 0) try out_json.append(allocator, ',');
+                try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "\"{s}\":\"{s}\"", .{ @tagName(fmt), rel_name }));
+            }
+            try out_json.appendSlice(allocator, "}}");
+            continue;
+        }
+
+        var res = try engine.synthesize(&voice, entry.text, .{
+            .engine = engine_override,
+            .locale = entry.locale,
+            .style = entry.style,
+            .sample_rate = manifest.sample_rate,
+        });
+        defer res.deinit(allocator);
+        summary.generated += 1;
+
+        const dur_ms: u32 = @intFromFloat(@as(f64, @floatFromInt(res.samples.len)) * 1000.0 / @as(f64, @floatFromInt(@max(res.sample_rate, 1))));
+
+        try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "    \"{s}\": {{\"voice\":\"{s}\",\"locale\":\"{s}\",\"durationMs\":{d},\"lufs\":{d:.1},\"sha256\":\"{s}\",\"files\":{{", .{
+            entry.id,
+            entry.voice,
+            (entry.locale orelse voice.locale).code(),
+            dur_ms,
+            res.lufs,
+            short_hash,
+        }));
+
+        for (manifest.formats, 0..) |fmt, fi| {
+            const encoded = try res.encode(allocator, fmt);
+            defer allocator.free(encoded);
+            const ext = fmt.extension();
+            const rel_name = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ safe_id, ext });
+            defer allocator.free(rel_name);
+            const full_path = try std.fs.path.join(allocator, &.{ manifest.out_dir, rel_name });
+            defer allocator.free(full_path);
+
+            const out_file = try cwd.createFile(io, full_path, .{ .truncate = true });
+            defer out_file.close(io);
+            try out_file.writeStreamingAll(io, encoded);
+            summary.bytes_written += encoded.len;
+
+            if (fi > 0) try out_json.append(allocator, ',');
+            try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "\"{s}\":\"{s}\"", .{ @tagName(fmt), rel_name }));
+        }
+        try out_json.appendSlice(allocator, "}}");
+    }
+
+    try out_json.appendSlice(allocator, "\n  }\n}\n");
+    const mf = try cwd.createFile(io, manifest.manifest_out, .{ .truncate = true });
+    defer mf.close(io);
+    try mf.writeStreamingAll(io, out_json.items);
+
+    return summary;
+}
+
+test "parseManifest and cache key derivation are deterministic" {
+    const a = std.testing.allocator;
+    const raw =
+        \\{"sample_rate":24000,"formats":["flac","wav"],"out_dir":"out","manifest_out":"out/m.json",
+        \\ "entries":[{"id":"alert.en.victory","voice":"settlers.alert_en","locale":"en","text":"Victory!"}]}
+    ;
+    var m = try parseManifest(a, raw);
+    defer m.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1), m.entries.len);
+    const h1 = entryCacheHex(m.entries[0], "{}", 24000);
+    const h2 = entryCacheHex(m.entries[0], "{}", 24000);
+    try std.testing.expectEqualStrings(&h1, &h2);
+}

@@ -1,0 +1,40 @@
+{
+  "name": "zig-tts",
+  "version": "0.1.0",
+  "description": "Pure-Zig voice creation, sculpting, cloning, and hybrid neural (Kokoro-82M, VITS/Piper) + zero-download formant TTS engine, Studio, OpenAI HTTP server, C99 ABI, Bun FFI, and tts CLI",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zig-utils/zig-tts.git"
+  },
+  "type": "module",
+  "module": "ts/index.ts",
+  "exports": {
+    ".": "./ts/index.ts"
+  },
+  "bin": {
+    "tts": "./bin/tts.ts"
+  },
+  "files": [
+    "LICENSE",
+    "README.md",
+    "bin/tts.ts",
+    "build.zig",
+    "build.zig.zon",
+    "include",
+    "presets",
+    "prebuilt",
+    "src",
+    "ts/index.ts",
+    "ts/index.test.ts"
+  ],
+  "scripts": {
+    "build": "zig build -Doptimize=fast",
+    "build:lib": "zig build lib -Doptimize=fast",
+    "test": "zig build test && zig build lib && bun test ./ts",
+    "check:pin": "bun scripts/check-pin.ts",
+    "release": "pantry release patch --yes",
+    "release:minor": "pantry release minor --yes",
+    "release:major": "pantry release major --yes"
+  }
+}

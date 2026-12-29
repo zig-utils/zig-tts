@@ -1,0 +1,232 @@
+//! Multi-format pure-Zig audio export & resampling built on `zig-audio`:
+//! - WAV (`s16le`, `f32le`) via `zig-audio.WavWriter`
+//! - FLAC (RFC 9639 lossless, universally browser-decodable) via `zig-audio.FlacWriter`
+//! - IMA-ADPCM WAV (4:1 compressed RFC WAV tag `0x0011`, ~96 kbps at 24 kHz mono)
+//! - Raw PCM (`s16le`, `f32le`)
+const std = @import("std");
+const math = std.math;
+const audio = @import("audio");
+
+pub const OutputFormat = enum {
+    wav_s16,
+    wav_f32,
+    flac,
+    wav_adpcm,
+    pcm_s16,
+    pcm_f32,
+
+    pub fn parse(s: []const u8) !OutputFormat {
+        if (std.ascii.eqlIgnoreCase(s, "wav") or std.ascii.eqlIgnoreCase(s, "wav_s16")) return .wav_s16;
+        if (std.ascii.eqlIgnoreCase(s, "wav_f32")) return .wav_f32;
+        if (std.ascii.eqlIgnoreCase(s, "flac")) return .flac;
+        if (std.ascii.eqlIgnoreCase(s, "adpcm") or std.ascii.eqlIgnoreCase(s, "wav_adpcm")) return .wav_adpcm;
+        if (std.ascii.eqlIgnoreCase(s, "pcm") or std.ascii.eqlIgnoreCase(s, "pcm_s16") or std.ascii.eqlIgnoreCase(s, "s16le")) return .pcm_s16;
+        if (std.ascii.eqlIgnoreCase(s, "pcm_f32") or std.ascii.eqlIgnoreCase(s, "f32le")) return .pcm_f32;
+        return error.UnsupportedFormat;
+    }
+
+    pub fn extension(self: OutputFormat) []const u8 {
+        return switch (self) {
+            .wav_s16, .wav_f32, .wav_adpcm => "wav",
+            .flac => "flac",
+            .pcm_s16, .pcm_f32 => "pcm",
+        };
+    }
+
+    pub fn mimeType(self: OutputFormat) []const u8 {
+        return switch (self) {
+            .wav_s16, .wav_f32, .wav_adpcm => "audio/wav",
+            .flac => "audio/flac",
+            .pcm_s16, .pcm_f32 => "application/octet-stream",
+        };
+    }
+};
+
+/// Resample mono f32 PCM if `target_rate != 0 and target_rate != src_rate`.
+pub fn resampleMonoIfNeeded(
+    allocator: std.mem.Allocator,
+    pcm: []const f32,
+    src_rate: u32,
+    target_rate: u32,
+) !struct { data: []f32, rate: u32 } {
+    if (target_rate == 0 or target_rate == src_rate or pcm.len == 0) {
+        return .{ .data = try allocator.dupe(f32, pcm), .rate = src_rate };
+    }
+    const ratio: f64 = @as(f64, @floatFromInt(target_rate)) / @as(f64, @floatFromInt(src_rate));
+    const out_len: usize = @max(1, @as(usize, @intFromFloat(@round(@as(f64, @floatFromInt(pcm.len)) * ratio))));
+    const out = try allocator.alloc(f32, out_len);
+    const inv_ratio = 1.0 / ratio;
+    for (0..out_len) |i| {
+        const pos = @as(f64, @floatFromInt(i)) * inv_ratio;
+        const idx0: usize = @min(@as(usize, @intFromFloat(@floor(pos))), pcm.len - 1);
+        const idx1: usize = @min(idx0 + 1, pcm.len - 1);
+        const frac: f32 = @floatCast(pos - @floor(pos));
+        out[i] = pcm[idx0] * (1.0 - frac) + pcm[idx1] * frac;
+    }
+    return .{ .data = out, .rate = target_rate };
+}
+
+/// Encode mono float32 PCM into the requested container/stream format.
+pub fn encode(
+    allocator: std.mem.Allocator,
+    pcm: []const f32,
+    sample_rate: u32,
+    format: OutputFormat,
+) ![]u8 {
+    switch (format) {
+        .wav_s16 => {
+            var frame = try audio.AudioFrame.init(allocator, pcm.len, .s16le, 1, sample_rate);
+            defer frame.deinit();
+            for (pcm, 0..) |s, i| frame.setSampleF32(i, 0, math.clamp(s, -1.0, 1.0));
+            return audio.wav.encode(allocator, &frame);
+        },
+        .wav_f32 => {
+            var frame = try audio.AudioFrame.init(allocator, pcm.len, .f32le, 1, sample_rate);
+            defer frame.deinit();
+            for (pcm, 0..) |s, i| frame.setSampleF32(i, 0, math.clamp(s, -1.0, 1.0));
+            return audio.wav.encode(allocator, &frame);
+        },
+        .flac => {
+            const samples_i32 = try allocator.alloc(i32, pcm.len);
+            defer allocator.free(samples_i32);
+            for (pcm, 0..) |s, i| {
+                samples_i32[i] = @intFromFloat(math.clamp(s, -1.0, 1.0) * 32767.0);
+            }
+            var writer = try audio.FlacWriter.init(allocator, 1, sample_rate, 16);
+            defer writer.deinit();
+            try writer.writeSamples(samples_i32);
+            return writer.finalize();
+        },
+        .wav_adpcm => return encodeImaAdpcmWav(allocator, pcm, sample_rate),
+        .pcm_s16 => {
+            const out = try allocator.alloc(u8, pcm.len * 2);
+            for (pcm, 0..) |s, i| {
+                const v: i16 = @intFromFloat(math.clamp(s, -1.0, 1.0) * 32767.0);
+                std.mem.writeInt(i16, out[i * 2 ..][0..2], v, .little);
+            }
+            return out;
+        },
+        .pcm_f32 => {
+            const out = try allocator.alloc(u8, pcm.len * 4);
+            for (pcm, 0..) |s, i| {
+                std.mem.writeInt(u32, out[i * 4 ..][0..4], @bitCast(s), .little);
+            }
+            return out;
+        },
+    }
+}
+
+const ima_index_table = [16]i8{ -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8 };
+const ima_step_table = [89]i32{
+    7,     8,     9,     10,    11,    12,    13,    14,    16,    17,   19,   21,   23,    25,    28,    31,
+    34,    37,    41,    45,    50,    55,    60,    66,    73,    80,   88,   97,   107,   118,   130,   143,
+    157,   173,   190,   209,   230,   253,   279,   307,   337,   371,  408,  449,  494,   544,   598,   658,
+    724,   796,   876,   963,   1060,  1166,  1282,  1411,  1552,  1707, 1878, 2066, 2272,  2499,  2749,  3024,
+    3327,  3660,  4026,  4428,  4871,  5358,  5894,  6484,  7132,  7845, 8630, 9493, 10442, 11487, 12635, 13899,
+    15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+};
+
+/// RFC-compliant Mono IMA-ADPCM WAV (`WAVE_FORMAT_DVI_ADPCM = 0x0011`), 4:1 compression ratio.
+fn encodeImaAdpcmWav(allocator: std.mem.Allocator, pcm: []const f32, sample_rate: u32) ![]u8 {
+    const block_align: u16 = 256;
+    const samples_per_block: u16 = (block_align - 4) * 2 + 1; // 505 samples per 256-byte block
+    const num_blocks: usize = (pcm.len + samples_per_block - 1) / samples_per_block;
+    const data_bytes: usize = num_blocks * block_align;
+    const header_len: usize = 60; // RIFF(12) + fmt(28) + fact(12) + data(8)
+
+    const out = try allocator.alloc(u8, header_len + data_bytes);
+    @memset(out, 0);
+
+    @memcpy(out[0..4], "RIFF");
+    std.mem.writeInt(u32, out[4..8], @intCast(header_len + data_bytes - 8), .little);
+    @memcpy(out[8..12], "WAVE");
+    @memcpy(out[12..16], "fmt ");
+    std.mem.writeInt(u32, out[16..20], 20, .little);
+    std.mem.writeInt(u16, out[20..22], 0x0011, .little); // DVI/IMA ADPCM
+    std.mem.writeInt(u16, out[22..24], 1, .little); // mono
+    std.mem.writeInt(u32, out[24..28], sample_rate, .little);
+    std.mem.writeInt(u32, out[28..32], (sample_rate * block_align) / samples_per_block, .little);
+    std.mem.writeInt(u16, out[32..34], block_align, .little);
+    std.mem.writeInt(u16, out[34..36], 4, .little); // 4 bits per sample
+    std.mem.writeInt(u16, out[36..38], 2, .little); // cbSize
+    std.mem.writeInt(u16, out[38..40], samples_per_block, .little);
+    @memcpy(out[40..44], "fact");
+    std.mem.writeInt(u32, out[44..48], 4, .little);
+    std.mem.writeInt(u32, out[48..52], @intCast(pcm.len), .little);
+    @memcpy(out[52..56], "data");
+    std.mem.writeInt(u32, out[56..60], @intCast(data_bytes), .little);
+
+    var step_idx: i32 = 0;
+    for (0..num_blocks) |b| {
+        const blk = out[header_len + b * block_align ..][0..block_align];
+        const s0_idx = b * samples_per_block;
+        var pred: i32 = if (s0_idx < pcm.len) @intFromFloat(math.clamp(pcm[s0_idx], -1.0, 1.0) * 32767.0) else 0;
+        std.mem.writeInt(i16, blk[0..2], @intCast(math.clamp(pred, -32768, 32767)), .little);
+        blk[2] = @intCast(math.clamp(step_idx, 0, 88));
+        blk[3] = 0;
+
+        var out_byte: usize = 4;
+        var nibble_pos: usize = 0;
+        var packed_byte: u8 = 0;
+
+        for (1..samples_per_block) |k| {
+            const si = s0_idx + k;
+            const target: i32 = if (si < pcm.len) @intFromFloat(math.clamp(pcm[si], -1.0, 1.0) * 32767.0) else 0;
+            var diff = target - pred;
+            var code: u8 = 0;
+            if (diff < 0) {
+                code = 8;
+                diff = -diff;
+            }
+            const step = ima_step_table[@intCast(step_idx)];
+            var delta = step >> 3;
+            if (diff >= step) {
+                code |= 4;
+                diff -= step;
+                delta += step;
+            }
+            if (diff >= (step >> 1)) {
+                code |= 2;
+                diff -= step >> 1;
+                delta += step >> 1;
+            }
+            if (diff >= (step >> 2)) {
+                code |= 1;
+                delta += step >> 2;
+            }
+            if ((code & 8) != 0) pred -= delta else pred += delta;
+            pred = math.clamp(pred, -32768, 32767);
+            step_idx = math.clamp(step_idx + ima_index_table[code], 0, 88);
+
+            if (nibble_pos == 0) {
+                packed_byte = code & 0x0F;
+                nibble_pos = 1;
+            } else {
+                packed_byte |= (code & 0x0F) << 4;
+                blk[out_byte] = packed_byte;
+                out_byte += 1;
+                nibble_pos = 0;
+            }
+        }
+    }
+    return out;
+}
+
+test "encode produces valid WAV, FLAC, IMA-ADPCM, and PCM bytes" {
+    const a = std.testing.allocator;
+    var pcm: [1024]f32 = undefined;
+    for (0..pcm.len) |i| pcm[i] = 0.4 * @sin(2.0 * math.pi * 440.0 * @as(f32, @floatFromInt(i)) / 24000.0);
+
+    const wav = try encode(a, &pcm, 24000, .wav_s16);
+    defer a.free(wav);
+    try std.testing.expect(audio.wav.isWav(wav));
+
+    const flac = try encode(a, &pcm, 24000, .flac);
+    defer a.free(flac);
+    try std.testing.expectEqualStrings("fLaC", flac[0..4]);
+
+    const adpcm = try encode(a, &pcm, 24000, .wav_adpcm);
+    defer a.free(adpcm);
+    try std.testing.expect(audio.wav.isWav(adpcm));
+    try std.testing.expect(adpcm.len < wav.len / 2);
+}

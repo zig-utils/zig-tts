@@ -1,0 +1,206 @@
+//! Pure-Zig French orthographic-to-IPA rules (`fr_FR`):
+//! Handles nasal vowels (`an/en/in/on/un`), vowel digraphs (`ou/au/eau/oi/ai/eu`),
+//! accented vowels (`é/è/ê/à/ù/ô/î/ç`), `ch/gn/qu/ph`, and silent final consonants.
+const std = @import("std");
+
+inline fn isAsciiVowel(c: u8) bool {
+    return c == 'a' or c == 'e' or c == 'i' or c == 'o' or c == 'u' or c == 'y';
+}
+
+pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+
+    var i: usize = 0;
+    while (i < word.len) {
+        const rem = word[i..];
+
+        // Accented UTF-8 French letters
+        if (std.mem.startsWith(u8, rem, "é") or std.mem.startsWith(u8, rem, "É")) {
+            try out.appendSlice(allocator, "e");
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "è") or std.mem.startsWith(u8, rem, "ê") or std.mem.startsWith(u8, rem, "ë")) {
+            try out.appendSlice(allocator, "ɛ");
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "à") or std.mem.startsWith(u8, rem, "â")) {
+            try out.appendSlice(allocator, "a");
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "ô")) {
+            try out.appendSlice(allocator, "o");
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "ù") or std.mem.startsWith(u8, rem, "û")) {
+            try out.appendSlice(allocator, "y");
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "î") or std.mem.startsWith(u8, rem, "ï")) {
+            try out.appendSlice(allocator, "i");
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "ç")) {
+            try out.appendSlice(allocator, "s");
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "œ")) {
+            try out.appendSlice(allocator, "œ");
+            i += 2;
+            continue;
+        }
+
+        if (std.mem.startsWith(u8, rem, "eau")) {
+            try out.appendSlice(allocator, "o");
+            i += 3;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "ain") or std.mem.startsWith(u8, rem, "ein")) {
+            const after = if (i + 3 < word.len) word[i + 3] else 0;
+            if (!isAsciiVowel(after)) {
+                try out.appendSlice(allocator, "ɛ\u{0303}");
+                i += 3;
+                continue;
+            }
+        }
+        if (std.mem.startsWith(u8, rem, "tion")) {
+            try out.appendSlice(allocator, "sjɔ\u{0303}");
+            i += 4;
+            continue;
+        }
+
+        if (rem.len >= 2) {
+            const d = rem[0..2];
+            const after: u8 = if (i + 2 < word.len) word[i + 2] else 0;
+            const not_followed_by_vowel_or_nasal = (!isAsciiVowel(after) and after != 'n' and after != 'm');
+
+            if (std.mem.eql(u8, d, "ch")) {
+                try out.appendSlice(allocator, "ʃ");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "gn")) {
+                try out.appendSlice(allocator, "ɲ");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "ph")) {
+                try out.appendSlice(allocator, "f");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "qu")) {
+                try out.appendSlice(allocator, "k");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "ou")) {
+                try out.appendSlice(allocator, "u");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "au")) {
+                try out.appendSlice(allocator, "o");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "oi")) {
+                try out.appendSlice(allocator, "wa");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "ai") or std.mem.eql(u8, d, "ei")) {
+                try out.appendSlice(allocator, "ɛ");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "eu")) {
+                try out.appendSlice(allocator, "ø");
+                i += 2;
+                continue;
+            }
+            if ((std.mem.eql(u8, d, "an") or std.mem.eql(u8, d, "am") or std.mem.eql(u8, d, "en") or std.mem.eql(u8, d, "em")) and not_followed_by_vowel_or_nasal) {
+                try out.appendSlice(allocator, "ɑ\u{0303}");
+                i += 2;
+                continue;
+            }
+            if ((std.mem.eql(u8, d, "on") or std.mem.eql(u8, d, "om")) and not_followed_by_vowel_or_nasal) {
+                try out.appendSlice(allocator, "ɔ\u{0303}");
+                i += 2;
+                continue;
+            }
+            if ((std.mem.eql(u8, d, "in") or std.mem.eql(u8, d, "im")) and not_followed_by_vowel_or_nasal) {
+                try out.appendSlice(allocator, "ɛ\u{0303}");
+                i += 2;
+                continue;
+            }
+            if ((std.mem.eql(u8, d, "un") or std.mem.eql(u8, d, "um")) and not_followed_by_vowel_or_nasal) {
+                try out.appendSlice(allocator, "œ\u{0303}");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "er") and i + 2 == word.len and word.len > 3) {
+                try out.appendSlice(allocator, "e");
+                i += 2;
+                continue;
+            }
+        }
+
+        const c = word[i];
+        const is_end = (i + 1 == word.len);
+        const next: u8 = if (!is_end) word[i + 1] else 0;
+
+        // Silent final consonants (s, t, d, p, x, z) and silent final e
+        if (is_end and word.len > 2 and (c == 'e' or c == 's' or c == 't' or c == 'd' or c == 'p' or c == 'x' or c == 'z')) {
+            i += 1;
+            continue;
+        }
+
+        switch (c) {
+            'a' => try out.appendSlice(allocator, "a"),
+            'e' => try out.appendSlice(allocator, "ə"),
+            'i', 'y' => try out.appendSlice(allocator, "i"),
+            'o' => try out.appendSlice(allocator, "ɔ"),
+            'u' => try out.appendSlice(allocator, "y"),
+            'b' => try out.appendSlice(allocator, "b"),
+            'c' => try out.appendSlice(allocator, if (next == 'e' or next == 'i' or next == 'y') "s" else "k"),
+            'd' => try out.appendSlice(allocator, "d"),
+            'f' => try out.appendSlice(allocator, "f"),
+            'g' => try out.appendSlice(allocator, if (next == 'e' or next == 'i' or next == 'y') "ʒ" else "ɡ"),
+            'h' => {},
+            'j' => try out.appendSlice(allocator, "ʒ"),
+            'k', 'q' => try out.appendSlice(allocator, "k"),
+            'l' => try out.appendSlice(allocator, "l"),
+            'm' => try out.appendSlice(allocator, "m"),
+            'n' => try out.appendSlice(allocator, "n"),
+            'p' => try out.appendSlice(allocator, "p"),
+            'r' => try out.appendSlice(allocator, "ʁ"),
+            's' => {
+                const intervocalic = (i > 0 and isAsciiVowel(word[i - 1]) and isAsciiVowel(next));
+                try out.appendSlice(allocator, if (intervocalic) "z" else "s");
+            },
+            't' => try out.appendSlice(allocator, "t"),
+            'v' => try out.appendSlice(allocator, "v"),
+            'w' => try out.appendSlice(allocator, "w"),
+            'x' => try out.appendSlice(allocator, "ks"),
+            'z' => try out.appendSlice(allocator, "z"),
+            else => {},
+        }
+        i += 1;
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+test "rules_fr converts French nasals and silent finals" {
+    const a = std.testing.allocator;
+    const w = try wordToIpa(a, "château");
+    defer a.free(w);
+    try std.testing.expectEqualStrings("ʃato", w);
+}

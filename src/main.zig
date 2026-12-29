@@ -1,0 +1,457 @@
+//! `tts` CLI:
+//!   tts speak  <text> [--voice <id|file>] [-o <out.wav|flac>] [--format wav|flac|adpcm|pcm] [--locale en|de|fr] [--style <name>] [--speed <f>] [--pitch <st>] [--engine auto|kokoro|vits|formant] [--play]
+//!   tts voice  [list | inspect <id|file> | blend --from <id:w> ... -o <out.zvoice> | clone --ref <in.wav> --name <n> -o <out.zvoice> | pack <in.voice.json> -o <out.zvoice>]
+//!   tts batch  <manifest.json> [--engine auto|kokoro|vits|formant]
+//!   tts studio [--host 127.0.0.1] [--port 8765]
+//!   tts serve  [--host 127.0.0.1] [--port 8080]
+//!   tts models [list | quantize <in.safetensors> -o <out.gguf>]
+//!   tts version
+const std = @import("std");
+const tts = @import("tts");
+const audio = @import("audio");
+const server_mod = @import("server/Server.zig");
+
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    const gpa = init.gpa;
+    const arena = init.arena.allocator();
+    var out_buf: [8192]u8 = undefined;
+    var stdout = std.Io.File.stdout().writer(io, &out_buf);
+    const out = &stdout.interface;
+
+    const args = try init.minimal.args.toSlice(arena);
+    if (args.len < 2 or std.mem.eql(u8, args[1], "-h") or std.mem.eql(u8, args[1], "--help")) {
+        try printHelp(out);
+        try out.flush();
+        return;
+    }
+
+    const cmd = args[1];
+    if (std.mem.eql(u8, cmd, "version") or std.mem.eql(u8, cmd, "--version")) {
+        try out.print("zig-tts {f} (cpu={s}, accelerate={}, metal={})\n", .{
+            tts.version,
+            @tagName(tts.cpu.detect()),
+            tts.use_accelerate,
+            tts.use_metal,
+        });
+        try out.flush();
+        return;
+    }
+
+    if (std.mem.eql(u8, cmd, "speak")) {
+        try cmdSpeak(gpa, io, out, args[2..]);
+    } else if (std.mem.eql(u8, cmd, "voice") or std.mem.eql(u8, cmd, "voices")) {
+        try cmdVoice(gpa, io, out, args[2..]);
+    } else if (std.mem.eql(u8, cmd, "batch")) {
+        try cmdBatch(gpa, io, out, args[2..]);
+    } else if (std.mem.eql(u8, cmd, "studio")) {
+        try cmdServe(gpa, io, out, args[2..], true, 8765);
+    } else if (std.mem.eql(u8, cmd, "serve")) {
+        try cmdServe(gpa, io, out, args[2..], false, 8080);
+    } else if (std.mem.eql(u8, cmd, "models")) {
+        try cmdModels(gpa, io, out, args[2..]);
+    } else {
+        try out.print("Unknown command: {s}\n", .{cmd});
+        try printHelp(out);
+    }
+    try out.flush();
+}
+
+fn printHelp(out: *std.Io.Writer) !void {
+    try out.writeAll(
+        \\zig-tts — Pure-Zig Voice Creation & Hybrid TTS Engine
+        \\
+        \\Commands:
+        \\  tts speak <text> [options]     Synthesize speech to WAV/FLAC/ADPCM/PCM or live audio
+        \\  tts voice list                 List all 12 default + 12 Settlers III built-in voices
+        \\  tts voice inspect <id|file>    Print voice JSON recipe
+        \\  tts voice blend --from id:w... Create a custom SLERP-blended .zvoice pack
+        \\  tts voice clone --ref in.wav   Clone a custom .zvoice from a 3-15s WAV recording
+        \\  tts voice pack <in.json>       Pack a .voice.json recipe into binary .zvoice
+        \\  tts batch <manifest.json> [--force]    Compile a game voice pack incrementally (SHA-256 cached)
+        \\  tts studio [--port 8765]               Launch the local Voice Designer Studio web UI
+        \\  tts serve  [--port 8080]               Start the OpenAI-compatible HTTP TTS server
+        \\  tts models list                        Show neural & built-in model catalog
+        \\  tts models get <alias> [--cache dir]   Download a neural model into the local cache
+        \\  tts models verify <file>               Compute SHA-256 checksum of a cached model
+        \\  tts models quantize <in> -o <out.gguf> Quantize .safetensors to Q8_0 GGUF
+        \\  tts version                            Print version & backend capabilities
+        \\
+    );
+}
+
+fn readFileAll(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]u8 {
+    const f = try std.Io.Dir.cwd().openFile(io, path, .{});
+    defer f.close(io);
+    const st = try f.stat(io);
+    const buf = try allocator.alloc(u8, @intCast(st.size));
+    errdefer allocator.free(buf);
+    const n = try f.readPositionalAll(io, buf, 0);
+    return buf[0..n];
+}
+
+fn writeFileAll(io: std.Io, path: []const u8, bytes: []const u8) !void {
+    if (std.fs.path.dirname(path)) |dir| {
+        if (dir.len > 0) std.Io.Dir.cwd().createDirPath(io, dir) catch {};
+    }
+    const f = try std.Io.Dir.cwd().createFile(io, path, .{});
+    defer f.close(io);
+    try f.writeStreamingAll(io, bytes);
+}
+
+fn loadVoiceAuto(allocator: std.mem.Allocator, io: std.Io, engine: *const tts.TtsEngine, id_or_path: []const u8) !tts.Voice {
+    return engine.loadPresetVoice(id_or_path) catch {
+        const raw = try readFileAll(allocator, io, id_or_path);
+        defer allocator.free(raw);
+        return engine.loadVoiceBytes(raw);
+    };
+}
+
+fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []const []const u8) !void {
+    var text: ?[]const u8 = null;
+    var voice_id: []const u8 = "narrator";
+    var out_path: []const u8 = "speech.wav";
+    var fmt_str: ?[]const u8 = null;
+    var locale_opt: ?tts.Locale = null;
+    var style_opt: ?[]const u8 = null;
+    var speed: f32 = 0.0;
+    var pitch: f32 = 0.0;
+    var eng_pref: tts.voice.Voice.EnginePreference = .auto;
+    var play_audio: bool = false;
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if ((std.mem.eql(u8, a, "--voice") or std.mem.eql(u8, a, "-v")) and i + 1 < args.len) {
+            i += 1;
+            voice_id = args[i];
+        } else if ((std.mem.eql(u8, a, "--output") or std.mem.eql(u8, a, "-o")) and i + 1 < args.len) {
+            i += 1;
+            out_path = args[i];
+        } else if ((std.mem.eql(u8, a, "--format") or std.mem.eql(u8, a, "-f")) and i + 1 < args.len) {
+            i += 1;
+            fmt_str = args[i];
+        } else if (std.mem.eql(u8, a, "--locale") and i + 1 < args.len) {
+            i += 1;
+            locale_opt = tts.Locale.parse(args[i]);
+        } else if (std.mem.eql(u8, a, "--style") and i + 1 < args.len) {
+            i += 1;
+            style_opt = args[i];
+        } else if (std.mem.eql(u8, a, "--speed") and i + 1 < args.len) {
+            i += 1;
+            speed = try std.fmt.parseFloat(f32, args[i]);
+        } else if (std.mem.eql(u8, a, "--pitch") and i + 1 < args.len) {
+            i += 1;
+            pitch = try std.fmt.parseFloat(f32, args[i]);
+        } else if (std.mem.eql(u8, a, "--engine") and i + 1 < args.len) {
+            i += 1;
+            eng_pref = tts.voice.Voice.EnginePreference.parse(args[i]);
+        } else if (std.mem.eql(u8, a, "--play")) {
+            play_audio = true;
+        } else if (text == null and a.len > 0 and a[0] != '-') {
+            text = a;
+        }
+    }
+
+    const input_text = text orelse return error.MissingText;
+    const fmt = if (fmt_str) |fs| try tts.OutputFormat.parse(fs) else if (std.mem.endsWith(u8, out_path, ".flac")) tts.OutputFormat.flac else if (std.mem.endsWith(u8, out_path, ".pcm")) tts.OutputFormat.pcm_s16 else tts.OutputFormat.wav_s16;
+
+    var engine = try tts.TtsEngine.init(gpa, .{});
+    defer engine.deinit();
+    var v = try loadVoiceAuto(gpa, io, &engine, voice_id);
+    defer v.deinit(gpa);
+
+    var res = try engine.synthesize(&v, input_text, .{
+        .engine = eng_pref,
+        .locale = locale_opt,
+        .style = style_opt,
+        .speed = speed,
+        .pitch_semitones = pitch,
+    });
+    defer res.deinit(gpa);
+
+    const encoded = try res.encode(gpa, fmt);
+    defer gpa.free(encoded);
+    try writeFileAll(io, out_path, encoded);
+
+    const dur_s = @as(f64, @floatFromInt(res.samples.len)) / @as(f64, @floatFromInt(res.sample_rate));
+    try out.print("wrote {s} ({d} bytes, {d:.2}s, {d} Hz, {d:.1} LUFS, engine={s})\nipa: /{s}/\n", .{
+        out_path,
+        encoded.len,
+        dur_s,
+        res.sample_rate,
+        res.lufs,
+        @tagName(res.engine_used),
+        res.ipa,
+    });
+
+    if (play_audio) {
+        const builtin = @import("builtin");
+        const player_cmd: ?[]const u8 = switch (builtin.os.tag) {
+            .macos => "afplay",
+            .linux => "aplay",
+            else => null,
+        };
+        if (player_cmd) |pcmd| {
+            var child = std.process.spawn(io, .{ .argv = &.{ pcmd, out_path } }) catch return;
+            _ = child.wait(io) catch {};
+        }
+    }
+}
+
+fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []const []const u8) !void {
+    const sub: []const u8 = if (args.len > 0) args[0] else "list";
+    if (std.mem.eql(u8, sub, "list")) {
+        for (tts.voice.presets.builtin_presets) |p| {
+            try out.print("{s:<22} [{s}]\n", .{ p.id, p.pack_name });
+        }
+        return;
+    }
+
+    var engine = try tts.TtsEngine.init(gpa, .{});
+    defer engine.deinit();
+
+    if (std.mem.eql(u8, sub, "inspect") and args.len >= 2) {
+        var v = try loadVoiceAuto(gpa, io, &engine, args[1]);
+        defer v.deinit(gpa);
+        const json = try tts.voice.pack.writeVoiceJson(gpa, &v);
+        defer gpa.free(json);
+        try out.writeAll(json);
+        return;
+    }
+
+    if (std.mem.eql(u8, sub, "pack") and args.len >= 2) {
+        var out_path: []const u8 = "voice.zvoice";
+        var i: usize = 2;
+        while (i < args.len) : (i += 1) {
+            if ((std.mem.eql(u8, args[i], "-o") or std.mem.eql(u8, args[i], "--output")) and i + 1 < args.len) {
+                i += 1;
+                out_path = args[i];
+            }
+        }
+        var v = try loadVoiceAuto(gpa, io, &engine, args[1]);
+        defer v.deinit(gpa);
+        const bytes = try tts.voice.pack.writeZvoice(gpa, &v);
+        defer gpa.free(bytes);
+        try writeFileAll(io, out_path, bytes);
+        try out.print("packed {s} ({d} bytes)\n", .{ out_path, bytes.len });
+        return;
+    }
+
+    if (std.mem.eql(u8, sub, "blend")) {
+        var comps: std.ArrayList(tts.voice.Voice.BlendComponent) = .empty;
+        defer comps.deinit(gpa);
+        var name: []const u8 = "blended";
+        var out_path: []const u8 = "blended.zvoice";
+        var pitch: f32 = 0.0;
+        var reverb: tts.voice.Voice.ReverbPresetKind = .none;
+        var rev_wet: f32 = 0.0;
+
+        var i: usize = 1;
+        while (i < args.len) : (i += 1) {
+            if (std.mem.eql(u8, args[i], "--from") and i + 1 < args.len) {
+                i += 1;
+                const spec = args[i];
+                if (std.mem.indexOfScalar(u8, spec, ':')) |col| {
+                    const w = try std.fmt.parseFloat(f32, spec[col + 1 ..]);
+                    try comps.append(gpa, .{ .voice_id = spec[0..col], .weight = w });
+                } else {
+                    try comps.append(gpa, .{ .voice_id = spec, .weight = 1.0 });
+                }
+            } else if (std.mem.eql(u8, args[i], "--name") and i + 1 < args.len) {
+                i += 1;
+                name = args[i];
+            } else if ((std.mem.eql(u8, args[i], "-o") or std.mem.eql(u8, args[i], "--output")) and i + 1 < args.len) {
+                i += 1;
+                out_path = args[i];
+            } else if (std.mem.eql(u8, args[i], "--pitch") and i + 1 < args.len) {
+                i += 1;
+                pitch = try std.fmt.parseFloat(f32, args[i]);
+            } else if (std.mem.eql(u8, args[i], "--reverb") and i + 1 < args.len) {
+                i += 1;
+                reverb = tts.voice.Voice.ReverbPresetKind.parse(args[i]);
+                rev_wet = 0.20;
+            }
+        }
+        var v = try engine.blendVoices(name, comps.items, .{}, .{ .pitch_semitones = pitch }, .{ .reverb_preset = reverb, .reverb_wet = rev_wet });
+        defer v.deinit(gpa);
+        const bytes = try tts.voice.pack.writeZvoice(gpa, &v);
+        defer gpa.free(bytes);
+        try writeFileAll(io, out_path, bytes);
+        try out.print("created blended voice {s} -> {s} ({d} bytes)\n", .{ name, out_path, bytes.len });
+        return;
+    }
+
+    if (std.mem.eql(u8, sub, "clone")) {
+        var ref_path: ?[]const u8 = null;
+        var name: []const u8 = "cloned";
+        var out_path: []const u8 = "cloned.zvoice";
+        var refine: u32 = 15;
+        var i: usize = 1;
+        while (i < args.len) : (i += 1) {
+            if (std.mem.eql(u8, args[i], "--ref") and i + 1 < args.len) {
+                i += 1;
+                ref_path = args[i];
+            } else if (std.mem.eql(u8, args[i], "--name") and i + 1 < args.len) {
+                i += 1;
+                name = args[i];
+            } else if ((std.mem.eql(u8, args[i], "-o") or std.mem.eql(u8, args[i], "--output")) and i + 1 < args.len) {
+                i += 1;
+                out_path = args[i];
+            } else if (std.mem.eql(u8, args[i], "--refine-steps") and i + 1 < args.len) {
+                i += 1;
+                refine = try std.fmt.parseInt(u32, args[i], 10);
+            }
+        }
+        const rp = ref_path orelse return error.MissingReferenceAudio;
+        const wav_bytes = try readFileAll(gpa, io, rp);
+        defer gpa.free(wav_bytes);
+        var cloned = try tts.voice.clone.cloneFromAudioBytes(gpa, wav_bytes, .{ .name = name, .id = name, .refine_steps = refine });
+        defer cloned.voice.deinit(gpa);
+        const packed_bytes = try tts.voice.pack.writeZvoice(gpa, &cloned.voice);
+        defer gpa.free(packed_bytes);
+        try writeFileAll(io, out_path, packed_bytes);
+        try out.print("cloned {s} (F0={d:.1} Hz, speech={d:.2}s) -> {s} ({d} bytes)\n", .{
+            name,
+            cloned.diagnostics.estimated_f0_hz,
+            cloned.diagnostics.speech_duration_sec,
+            out_path,
+            packed_bytes.len,
+        });
+        return;
+    }
+}
+
+fn cmdBatch(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []const []const u8) !void {
+    if (args.len == 0) return error.MissingManifest;
+    var eng_pref: tts.voice.Voice.EnginePreference = .auto;
+    var force_rebuild = false;
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--engine") and i + 1 < args.len) {
+            i += 1;
+            eng_pref = tts.voice.Voice.EnginePreference.parse(args[i]);
+        } else if (std.mem.eql(u8, args[i], "--force")) {
+            force_rebuild = true;
+        }
+    }
+    const raw = try readFileAll(gpa, io, args[0]);
+    defer gpa.free(raw);
+    var manifest = try tts.batch.Pipeline.parseManifest(gpa, raw);
+    defer manifest.deinit(gpa);
+
+    var engine = try tts.TtsEngine.init(gpa, .{});
+    defer engine.deinit();
+
+    const summary = try tts.batch.Pipeline.runBatchWithOptions(gpa, io, &engine, &manifest, eng_pref, force_rebuild);
+    try out.print("batch complete: {d} generated, {d} cached ({d} total), {d} bytes written -> {s}\n", .{
+        summary.generated,
+        summary.cached,
+        summary.total,
+        summary.bytes_written,
+        manifest.manifest_out,
+    });
+}
+
+fn cmdServe(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []const []const u8, studio: bool, default_port: u16) !void {
+    var host_str: []const u8 = "127.0.0.1";
+    var port: u16 = default_port;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--host") and i + 1 < args.len) {
+            i += 1;
+            host_str = args[i];
+        } else if (std.mem.eql(u8, args[i], "--port") and i + 1 < args.len) {
+            i += 1;
+            port = try std.fmt.parseInt(u16, args[i], 10);
+        }
+    }
+
+    var engine = try tts.TtsEngine.init(gpa, .{});
+    defer engine.deinit();
+
+    const ip = try server_mod.parseHostIpv4(host_str);
+    var srv = try server_mod.ServerHandle.start(gpa, &engine, .{
+        .host = ip,
+        .port = port,
+        .studio_enabled = studio,
+    });
+    defer srv.stop();
+
+    if (studio) {
+        try out.print("zig-tts Voice Designer Studio listening on http://{s}:{d}/\n", .{ host_str, srv.port() });
+    } else {
+        try out.print("zig-tts OpenAI TTS Server listening on http://{s}:{d}/v1/audio/speech\n", .{ host_str, srv.port() });
+    }
+    try out.flush();
+
+    // Sleep cleanly until interrupted
+    while (true) {
+        try io.sleep(.fromSeconds(60), .awake);
+    }
+}
+
+fn cmdModels(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []const []const u8) !void {
+    const sub: []const u8 = if (args.len > 0) args[0] else "list";
+    if (std.mem.eql(u8, sub, "list")) {
+        for (tts.model.hub.catalog) |p| {
+            try out.print("{s:<20} {s:<8} {s:<10} {d:>4} MB  {s}\n", .{
+                p.alias,
+                p.engine,
+                p.license,
+                p.approx_mb,
+                p.description,
+            });
+        }
+        return;
+    }
+    if (std.mem.eql(u8, sub, "get") and args.len >= 2) {
+        const alias = args[1];
+        var cache_dir: ?[]const u8 = null;
+        var force = false;
+        var i: usize = 2;
+        while (i < args.len) : (i += 1) {
+            if (std.mem.eql(u8, args[i], "--cache") and i + 1 < args.len) {
+                i += 1;
+                cache_dir = args[i];
+            } else if (std.mem.eql(u8, args[i], "--force")) {
+                force = true;
+            }
+        }
+        const dl = try tts.model.hub.downloadPreset(gpa, io, alias, cache_dir, force);
+        defer gpa.free(dl.path);
+        try out.print("{s} {s} ({d} bytes, sha256={s})\n", .{
+            if (dl.cached) "cached" else "downloaded",
+            dl.path,
+            dl.bytes,
+            dl.sha256_hex,
+        });
+        return;
+    }
+    if (std.mem.eql(u8, sub, "verify") and args.len >= 2) {
+        const hex = try tts.model.hub.fileSha256Hex(io, args[1]);
+        try out.print("{s}  {s}\n", .{ hex, args[1] });
+        return;
+    }
+    if (std.mem.eql(u8, sub, "quantize") and args.len >= 2) {
+        var out_path: []const u8 = "model-q8_0.gguf";
+        var i: usize = 2;
+        while (i < args.len) : (i += 1) {
+            if ((std.mem.eql(u8, args[i], "-o") or std.mem.eql(u8, args[i], "--output")) and i + 1 < args.len) {
+                i += 1;
+                out_path = args[i];
+            }
+        }
+        const st_bytes = try readFileAll(gpa, io, args[1]);
+        defer gpa.free(st_bytes);
+        const gguf = try tts.model.hub.quantizeSafetensorsToGgufQ8(gpa, st_bytes, "kokoro");
+        defer gpa.free(gguf);
+        try writeFileAll(io, out_path, gguf);
+        try out.print("quantized {s} -> {s} ({d} bytes)\n", .{ args[1], out_path, gguf.len });
+    }
+}
+
+test {
+    _ = server_mod;
+    _ = audio;
+}

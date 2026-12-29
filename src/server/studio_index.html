@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>zig-tts Voice Designer Studio</title>
+  <style>
+    :root { --bg:#0d1117; --card:#161b22; --border:#2b323c; --text:#e6edf3; --muted:#8b949e; --accent:#e8b34a; --accent2:#52c48c; --danger:#f85149; }
+    * { box-sizing:border-box; }
+    body { margin:0; font:14px/1.5 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+    header { display:flex; align-items:center; justify-content:space-between; padding:14px 22px; border-bottom:1px solid var(--border); background:#0b0f14; }
+    header h1 { margin:0; font-size:17px; letter-spacing:0.02em; }
+    header .badge { font-size:12px; color:var(--accent); border:1px solid #3f3420; background:#1c170d; padding:3px 10px; border-radius:999px; }
+    main { display:grid; grid-template-columns:270px 1fr 330px; gap:16px; padding:16px; max-width:1580px; margin:0 auto; }
+    .panel { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px; }
+    h2 { margin:0 0 10px; font-size:12px; text-transform:uppercase; letter-spacing:0.08em; color:var(--muted); }
+    .voice-list { display:flex; flex-direction:column; gap:6px; max-height:76vh; overflow:auto; }
+    .voice-btn { text-align:left; background:#10151c; border:1px solid var(--border); color:var(--text); border-radius:8px; padding:8px 10px; cursor:pointer; }
+    .voice-btn.active { border-color:var(--accent); background:#1d1911; }
+    .voice-btn small { display:block; color:var(--muted); font-size:11px; }
+    .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+    label { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted); margin-bottom:8px; }
+    input[type=range] { width:100%; accent-color:var(--accent); }
+    input[type=text], select, textarea { width:100%; background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:7px 8px; font:inherit; }
+    textarea { min-height:76px; resize:vertical; }
+    .pad { width:100%; height:155px; background:radial-gradient(circle at 50% 50%, #1d2633, #0d1117); border:1px solid var(--border); border-radius:8px; position:relative; cursor:crosshair; margin-bottom:10px; }
+    .pad-dot { width:14px; height:14px; border-radius:50%; background:var(--accent); position:absolute; transform:translate(-50%,-50%); box-shadow:0 0 12px var(--accent); pointer-events:none; }
+    .pad-lbl { position:absolute; font-size:10px; color:var(--muted); pointer-events:none; }
+    canvas#wave { width:100%; height:64px; background:#0b0f14; border:1px solid var(--border); border-radius:6px; margin-top:8px; display:block; }
+    button.primary { background:var(--accent); color:#111; border:0; border-radius:8px; padding:8px 13px; font-weight:600; cursor:pointer; }
+    button.secondary { background:#21262d; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 12px; cursor:pointer; }
+    button.danger { background:#3a1414; color:#ff9492; border:1px solid #6b2424; border-radius:8px; padding:8px 12px; cursor:pointer; }
+    .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    .ipa { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; color:var(--accent2); background:#0d1117; padding:8px; border-radius:6px; border:1px solid var(--border); margin-top:8px; min-height:34px; }
+    audio { width:100%; margin-top:8px; }
+    .blend-row { display:grid; grid-template-columns:1fr 74px; gap:6px; align-items:center; margin-bottom:6px; }
+    @media (max-width:1100px) { main { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>zig-tts Voice Designer Studio</h1>
+    <span class="badge">Pure Zig &middot; SLERP Mixer &middot; Live Mic Cloning &middot; .zvoice Exporter</span>
+  </header>
+  <main>
+    <section class="panel">
+      <h2>Voices &amp; Settlers III Cast</h2>
+      <div id="voiceList" class="voice-list"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Sculpt &amp; Audition</h2>
+      <div class="grid2">
+        <label>Voice Name <input id="vName" type="text" value="Jupiter" /></label>
+        <label>Locale
+          <select id="vLocale"><option value="en">English (en)</option><option value="de">Deutsch (de)</option><option value="fr">Français (fr)</option></select>
+        </label>
+      </div>
+      <div id="pad" class="pad" title="Drag to sculpt Warmth (X) and Depth (Y)">
+        <span class="pad-lbl" style="top:6px;left:8px;">Deep / Booming</span>
+        <span class="pad-lbl" style="bottom:6px;left:8px;">Bright / Youthful</span>
+        <span class="pad-lbl" style="top:6px;right:8px;">Warm / Velvet</span>
+        <div id="padDot" class="pad-dot" style="left:65%;top:22%;"></div>
+      </div>
+      <div class="grid2">
+        <label>Pitch (st): <span id="lblPitch">-2.5</span><input id="sPitch" type="range" min="-10" max="10" step="0.5" value="-2.5" /></label>
+        <label>Speaking Rate: <span id="lblRate">0.92</span><input id="sRate" type="range" min="0.6" max="1.6" step="0.02" value="0.92" /></label>
+        <label>Formant Shift: <span id="lblFormant">0.92</span><input id="sFormant" type="range" min="0.80" max="1.25" step="0.01" value="0.92" /></label>
+        <label>Expressiveness: <span id="lblExpr">1.30</span><input id="sExpr" type="range" min="0.3" max="1.8" step="0.05" value="1.30" /></label>
+        <label>Age: <span id="lblAge">0.35</span><input id="sAge" type="range" min="-1" max="1" step="0.05" value="0.35" /></label>
+        <label>Rasp / Breathiness: <span id="lblRasp">0.18</span><input id="sRasp" type="range" min="0" max="1" step="0.02" value="0.18" /></label>
+      </div>
+      <label>Signature Sample Line
+        <select id="samplePicker">
+          <option value="">— Pick a Settlers III / Demo Line —</option>
+          <option value="Fill the treasury with honest gold, Captain, and Jupiter shall toast your name with amphorae of Falernian wine.">Jupiter (Roman Deity)</option>
+          <option value="By the eye of Horus, raise stone and grain along the Nile until the temples shine in eternal sun.">Horus (Egyptian Deity)</option>
+          <option value="Strike the forge, sharpen the steel, and march! Ch'ih-Yu rewards only iron will.">Ch'ih-Yu (Asian Deity)</option>
+          <option value="Hear Q'nqüra: guard the sacred apiaries and let the Amazon archers claim the mountain ridge.">Q'nqüra (Amazon Deity)</option>
+          <option value="Salve, Governor! Our swordsmen hold the northern watchtower and await your orders.">Marcus (Roman Commander)</option>
+          <option value="Sieg! Euer Gebiet wurde erfolgreich gegen den Feind verteidigt.">German Alert (DE)</option>
+          <option value="Victoire! Votre territoire est sécurisé et votre colonie prospère.">French Alert (FR)</option>
+        </select>
+      </label>
+      <label>Audition Text (supports <code>&lt;pause 300ms&gt;</code> &amp; <code>[word](/ipa/)</code>)
+        <textarea id="auditionText">Fill the treasury with honest gold, Captain, and Jupiter shall toast your name with amphorae of Falernian wine.</textarea>
+      </label>
+      <div class="row">
+        <button id="btnPreview" class="primary">Synthesize &amp; Play</button>
+        <button id="btnSaveA" class="secondary" title="Save current audio into Slot A for A/B comparison">Pin Slot A</button>
+        <button id="btnPlayA" class="secondary" disabled>Play A</button>
+        <button id="btnExportJson" class="secondary">.voice.json</button>
+        <button id="btnExportPack" class="secondary">.zvoice Pack</button>
+        <span id="status" style="color:var(--muted);font-size:12px;"></span>
+      </div>
+      <canvas id="wave" width="700" height="64"></canvas>
+      <audio id="player" controls></audio>
+      <div id="ipaOut" class="ipa">IPA readout appears here...</div>
+    </section>
+
+    <section class="panel">
+      <h2>Mastering FX Rack (zig-audio)</h2>
+      <label>Space Reverb
+        <select id="fxReverb">
+          <option value="none">Dry (None)</option>
+          <option value="small_room">Small Room</option>
+          <option value="medium_room">Medium Room</option>
+          <option value="large_hall" selected>Large Hall (Olympus)</option>
+          <option value="cathedral">Cathedral (Temple)</option>
+          <option value="plate">Studio Plate</option>
+        </select>
+      </label>
+      <label>Reverb Wet: <span id="lblRev">0.22</span><input id="sRev" type="range" min="0" max="0.6" step="0.02" value="0.22" /></label>
+      <label>Target Loudness (LUFS): <span id="lblLufs">-16</span><input id="sLufs" type="range" min="-24" max="-12" step="0.5" value="-16" /></label>
+      <label style="flex-direction:row;align-items:center;gap:8px;margin-top:6px;">
+        <input id="fxDivine" type="checkbox" checked /> Enable Divine Sub-Octave + Shimmer
+      </label>
+
+      <hr style="border-color:var(--border);margin:12px 0;" />
+      <h2>3-Voice SLERP Blend Mixer</h2>
+      <div class="blend-row"><select id="blendV1"></select><input id="blendW1" type="range" min="0" max="1" step="0.05" value="0.60" /></div>
+      <div class="blend-row"><select id="blendV2"></select><input id="blendW2" type="range" min="0" max="1" step="0.05" value="0.40" /></div>
+      <div class="blend-row"><select id="blendV3"></select><input id="blendW3" type="range" min="0" max="1" step="0.05" value="0.00" /></div>
+      <button id="btnBlendPlay" class="secondary" style="width:100%;">Audition SLERP Blend</button>
+
+      <hr style="border-color:var(--border);margin:12px 0;" />
+      <h2>Clone Voice (Mic or WAV/FLAC)</h2>
+      <div class="row" style="margin-bottom:8px;">
+        <button id="btnMic" class="danger" style="flex:1;">Record 5s Mic</button>
+        <span id="micStatus" style="font-size:11px;color:var(--muted);">Ready</span>
+      </div>
+      <input id="cloneFile" type="file" accept=".wav,.flac,.mp3,.ogg,.aiff,audio/*" />
+      <div style="margin-top:8px;"><button id="btnClone" class="secondary" style="width:100%;">Extract Speaker .zvoice</button></div>
+    </section>
+  </main>
+  <script>
+    let voices = [], activeId = 'settlers.jupiter', depthVal = 0.65, warmthVal = 0.30, slotAUrl = null, lastBlobUrl = null;
+    const $ = id => document.getElementById(id);
+    const bindSlider = (id, lbl) => $(id).addEventListener('input', () => $(lbl).textContent = $(id).value);
+    [['sPitch','lblPitch'],['sRate','lblRate'],['sFormant','lblFormant'],['sExpr','lblExpr'],['sAge','lblAge'],['sRasp','lblRasp'],['sRev','lblRev'],['sLufs','lblLufs']].forEach(([a,b])=>bindSlider(a,b));
+
+    function setSlider(id, lbl, val) { $(id).value = val; $(lbl).textContent = String(val); }
+    function syncPadDot() {
+      const x = Math.max(0, Math.min(1, (warmthVal + 1) / 2));
+      const y = Math.max(0, Math.min(1, 1 - (depthVal + 1) / 2));
+      $('padDot').style.left = (x * 100) + '%';
+      $('padDot').style.top = (y * 100) + '%';
+    }
+
+    function hydrateFromVoice(v) {
+      activeId = v.id;
+      $('vName').value = v.name || v.id;
+      $('vLocale').value = v.locale || 'en';
+      const tr = (v.identity && v.identity.traits) || {};
+      const pr = v.prosody || {};
+      const fx = v.fx || {};
+      depthVal = tr.depth ?? 0;
+      warmthVal = tr.warmth ?? 0;
+      syncPadDot();
+      setSlider('sAge', 'lblAge', tr.age ?? 0);
+      setSlider('sRasp', 'lblRasp', tr.rasp ?? 0);
+      setSlider('sExpr', 'lblExpr', tr.expressiveness ?? 1.0);
+      setSlider('sPitch', 'lblPitch', pr.pitch_semitones ?? 0);
+      setSlider('sRate', 'lblRate', pr.speaking_rate ?? 1.0);
+      setSlider('sFormant', 'lblFormant', pr.formant_shift ?? 1.0);
+      $('fxReverb').value = (fx.reverb && fx.reverb.preset) || 'none';
+      setSlider('sRev', 'lblRev', (fx.reverb && fx.reverb.wet) ?? 0);
+      setSlider('sLufs', 'lblLufs', fx.loudness_lufs ?? -16);
+      $('fxDivine').checked = !!(fx.divine_layer && fx.divine_layer.enabled);
+    }
+
+    function currentRecipe() {
+      return {
+        id: activeId,
+        name: $('vName').value,
+        locale: $('vLocale').value,
+        engine: 'auto',
+        identity: { traits: { age: +$('sAge').value, depth: depthVal, warmth: warmthVal, rasp: +$('sRasp').value, expressiveness: +$('sExpr').value } },
+        prosody: { speaking_rate: +$('sRate').value, pitch_semitones: +$('sPitch').value, formant_shift: +$('sFormant').value },
+        fx: { reverb: { preset: $('fxReverb').value, wet: +$('sRev').value }, divine_layer: { enabled: $('fxDivine').checked }, loudness_lufs: +$('sLufs').value }
+      };
+    }
+
+    function drawWaveFromWav(buf) {
+      const cv = $('wave'), ctx = cv.getContext('2d');
+      ctx.fillStyle = '#0b0f14'; ctx.fillRect(0, 0, cv.width, cv.height);
+      const dv = new DataView(buf);
+      if (buf.byteLength <= 44) return;
+      const samples = new Int16Array(buf, 44, Math.floor((buf.byteLength - 44) / 2));
+      const step = Math.max(1, Math.floor(samples.length / cv.width));
+      ctx.strokeStyle = '#e8b34a'; ctx.lineWidth = 1.5; ctx.beginPath();
+      const mid = cv.height / 2;
+      for (let x = 0; x < cv.width; x++) {
+        let peak = 0;
+        const base = x * step;
+        for (let k = 0; k < step && base + k < samples.length; k++) {
+          const a = Math.abs(samples[base + k]) / 32768;
+          if (a > peak) peak = a;
+        }
+        ctx.moveTo(x, mid - peak * (mid - 4));
+        ctx.lineTo(x, mid + peak * (mid - 4));
+      }
+      ctx.stroke();
+    }
+
+    function updatePad(e) {
+      const r = $('pad').getBoundingClientRect();
+      const x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+      const y = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+      warmthVal = +(x * 2 - 1).toFixed(2);
+      depthVal = +((1 - y) * 2 - 1).toFixed(2);
+      syncPadDot();
+    }
+    let dragging = false;
+    $('pad').addEventListener('pointerdown', e => { dragging = true; updatePad(e); });
+    window.addEventListener('pointermove', e => { if (dragging) updatePad(e); });
+    window.addEventListener('pointerup', () => dragging = false);
+
+    $('samplePicker').onchange = () => {
+      if ($('samplePicker').value) $('auditionText').value = $('samplePicker').value;
+    };
+
+    async function loadVoices() {
+      const res = await fetch('/api/voices');
+      voices = await res.json();
+      renderList();
+      const optsHtml = voices.map(v => `<option value="${v.id}">${v.name} (${v.id})</option>`).join('');
+      ['blendV1','blendV2','blendV3'].forEach((id, idx) => {
+        $(id).innerHTML = optsHtml;
+        if (voices[idx]) $(id).value = voices[idx].id;
+      });
+      const def = voices.find(v => v.id === activeId) || voices[0];
+      if (def) hydrateFromVoice(def);
+    }
+
+    function renderList() {
+      $('voiceList').innerHTML = '';
+      for (const v of voices) {
+        const b = document.createElement('button');
+        b.className = 'voice-btn' + (v.id === activeId ? ' active' : '');
+        b.innerHTML = `<strong>${v.name}</strong><small>${v.id} &middot; ${v.locale}</small>`;
+        b.onclick = () => { hydrateFromVoice(v); renderList(); };
+        $('voiceList').appendChild(b);
+      }
+    }
+
+    async function playWavResponse(res) {
+      const ipa = res.headers.get('X-TTS-IPA') || '';
+      const lufs = res.headers.get('X-TTS-LUFS') || '';
+      $('ipaOut').textContent = ipa ? `/${ipa}/` : '(no IPA)';
+      $('status').textContent = `Ready (${lufs} LUFS)`;
+      const buf = await res.arrayBuffer();
+      drawWaveFromWav(buf);
+      const blob = new Blob([buf], { type: 'audio/wav' });
+      lastBlobUrl = URL.createObjectURL(blob);
+      $('player').src = lastBlobUrl;
+      $('player').play().catch(()=>{});
+    }
+
+    $('btnPreview').onclick = async () => {
+      $('status').textContent = 'Synthesizing...';
+      const res = await fetch('/api/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ voice: currentRecipe(), text: $('auditionText').value }) });
+      if (!res.ok) { $('status').textContent = 'Error: ' + res.status; return; }
+      await playWavResponse(res);
+    };
+
+    $('btnBlendPlay').onclick = async () => {
+      $('status').textContent = 'Blending & synthesizing...';
+      const entries = [
+        { voice_id: $('blendV1').value, weight: +$('blendW1').value },
+        { voice_id: $('blendV2').value, weight: +$('blendW2').value },
+        { voice_id: $('blendV3').value, weight: +$('blendW3').value },
+      ].filter(e => e.weight > 0);
+      const res = await fetch('/api/blend', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'studio_blend', entries, text: $('auditionText').value }) });
+      if (!res.ok) { $('status').textContent = 'Blend error: ' + res.status; return; }
+      await playWavResponse(res);
+    };
+
+    $('btnSaveA').onclick = () => {
+      if (!lastBlobUrl) return;
+      slotAUrl = lastBlobUrl;
+      $('btnPlayA').disabled = false;
+      $('status').textContent = 'Saved Slot A for A/B compare';
+    };
+    $('btnPlayA').onclick = () => {
+      if (!slotAUrl) return;
+      $('player').src = slotAUrl;
+      $('player').play().catch(()=>{});
+    };
+
+    $('btnExportJson').onclick = () => {
+      const blob = new Blob([JSON.stringify(currentRecipe(), null, 2)], { type: 'application/json' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${activeId}.voice.json`; a.click();
+    };
+    $('btnExportPack').onclick = async () => {
+      const res = await fetch('/api/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(currentRecipe()) });
+      const blob = await res.blob();
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${activeId}.zvoice`; a.click();
+    };
+
+    async function cloneArrayBuffer(buf) {
+      $('status').textContent = 'Extracting speaker voice...';
+      const res = await fetch('/api/clone', { method: 'POST', body: buf });
+      if (!res.ok) { $('status').textContent = 'Clone failed (' + res.status + ')'; return; }
+      const f0 = res.headers.get('X-TTS-Clone-F0') || '?';
+      const dur = res.headers.get('X-TTS-Clone-Duration') || '?';
+      const blob = await res.blob();
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'cloned_voice.zvoice'; a.click();
+      $('status').textContent = `Cloned! F0=${f0} Hz (${dur}s speech)`;
+    }
+
+    $('btnClone').onclick = async () => {
+      const file = $('cloneFile').files[0];
+      if (!file) { $('status').textContent = 'Choose an audio file first'; return; }
+      await cloneArrayBuffer(await file.arrayBuffer());
+    };
+
+    function encodeWavMono(samples, sr) {
+      const buf = new ArrayBuffer(44 + samples.length * 2), dv = new DataView(buf);
+      const ws = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+      ws(0, 'RIFF'); dv.setUint32(4, 36 + samples.length * 2, true); ws(8, 'WAVE');
+      ws(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+      dv.setUint32(24, sr, true); dv.setUint32(28, sr * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+      ws(36, 'data'); dv.setUint32(40, samples.length * 2, true);
+      for (let i = 0; i < samples.length; i++) {
+        const s = Math.max(-1, Math.min(1, samples[i]));
+        dv.setInt16(44 + i * 2, s < 0 ? s * 32768 : s * 32767, true);
+      }
+      return buf;
+    }
+
+    $('btnMic').onclick = async () => {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        $('micStatus').textContent = 'Mic API unavailable';
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const ac = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+        const src = ac.createMediaStreamSource(stream);
+        const proc = ac.createScriptProcessor(4096, 1, 1);
+        const chunks = [];
+        proc.onaudioprocess = e => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+        src.connect(proc); proc.connect(ac.destination);
+        $('micStatus').textContent = 'Recording 5s...';
+        await new Promise(r => setTimeout(r, 5000));
+        proc.disconnect(); src.disconnect(); stream.getTracks().forEach(t => t.stop());
+        const total = chunks.reduce((a, c) => a + c.length, 0);
+        const pcm = new Float32Array(total);
+        let off = 0; for (const c of chunks) { pcm.set(c, off); off += c.length; }
+        const wav = encodeWavMono(pcm, ac.sampleRate);
+        await ac.close();
+        $('micStatus').textContent = 'Cloning...';
+        await cloneArrayBuffer(wav);
+        $('micStatus').textContent = 'Done';
+      } catch (err) {
+        $('micStatus').textContent = 'Mic blocked';
+      }
+    };
+
+    loadVoices();
+  </script>
+</body>
+</html>

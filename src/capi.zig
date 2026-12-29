@@ -1,0 +1,454 @@
+//! Versioned C99 ABI for `zig-tts` (`ztts_*_v1`) with thread-local `ztts_last_error_v1()`.
+const std = @import("std");
+const tts = @import("tts");
+
+pub const Status = enum(c_int) {
+    ok = 0,
+    invalid_argument = 1,
+    io_error = 2,
+    invalid_model = 3,
+    invalid_voice = 4,
+    invalid_audio = 5,
+    text_too_large = 6,
+    out_of_memory = 7,
+    unsupported = 8,
+    synthesis_failed = 9,
+};
+
+pub const EngineOptions = extern struct {
+    size: u32,
+    threads: u32,
+    allow_fallback: u8,
+    _pad: [3]u8,
+};
+
+pub const BlendEntry = extern struct {
+    voice_id: ?[*:0]const u8,
+    weight: f32,
+    prosody_weight: f32,
+};
+
+pub const VoiceTraits = extern struct {
+    size: u32,
+    age: f32,
+    depth: f32,
+    warmth: f32,
+    rasp: f32,
+    breathiness: f32,
+    expressiveness: f32,
+    speaking_rate: f32,
+    pitch_semitones: f32,
+    formant_shift: f32,
+};
+
+pub const SynthOptions = extern struct {
+    size: u32,
+    engine: u32,
+    locale: ?[*:0]const u8,
+    style: ?[*:0]const u8,
+    speed: f32,
+    pitch_semitones: f32,
+    sample_rate: u32,
+    _pad0: u32,
+    seed: u64,
+    apply_fx: u8,
+    strict_markup: u8,
+    _pad1: [6]u8,
+};
+
+pub const EngineHandle = struct {
+    engine: tts.TtsEngine,
+};
+
+pub const VoiceHandle = struct {
+    voice: tts.Voice,
+};
+
+pub const AudioHandle = struct {
+    result: tts.AudioResult,
+    ipa_z: [:0]u8,
+};
+
+threadlocal var last_err_buf: [256]u8 = @splat(0);
+
+fn setLastError(msg: []const u8) void {
+    const n = @min(msg.len, last_err_buf.len - 1);
+    @memcpy(last_err_buf[0..n], msg[0..n]);
+    last_err_buf[n] = 0;
+}
+
+fn cAlloc() std.mem.Allocator {
+    return std.heap.smp_allocator;
+}
+
+export fn ztts_version_v1() u32 {
+    const v = tts.version;
+    return @intCast(v.major * 10_000 + v.minor * 100 + v.patch);
+}
+
+export fn ztts_last_error_v1() [*:0]const u8 {
+    return @ptrCast(&last_err_buf);
+}
+
+export fn ztts_engine_create_v1(opts: ?*const EngineOptions, out: ?*?*EngineHandle) Status {
+    const dst = out orelse return .invalid_argument;
+    dst.* = null;
+    var eo = tts.EngineOptions{};
+    if (opts) |o| {
+        if (o.size < @sizeOf(EngineOptions)) return .invalid_argument;
+        if (o.threads > 0) eo.threads = o.threads;
+        eo.allow_fallback = (o.allow_fallback != 0);
+    }
+    const h = cAlloc().create(EngineHandle) catch return .out_of_memory;
+    h.engine = tts.TtsEngine.init(cAlloc(), eo) catch |err| {
+        cAlloc().destroy(h);
+        setLastError(@errorName(err));
+        return .synthesis_failed;
+    };
+    dst.* = h;
+    return .ok;
+}
+
+export fn ztts_engine_destroy_v1(engine: ?*EngineHandle) void {
+    const h = engine orelse return;
+    h.engine.deinit();
+    cAlloc().destroy(h);
+}
+
+export fn ztts_voice_load_preset_v1(engine: ?*EngineHandle, preset_id: ?[*:0]const u8, out: ?*?*VoiceHandle) Status {
+    const eh = engine orelse return .invalid_argument;
+    const pid = preset_id orelse return .invalid_argument;
+    const dst = out orelse return .invalid_argument;
+    dst.* = null;
+    const id_s = std.mem.span(pid);
+    const h = cAlloc().create(VoiceHandle) catch return .out_of_memory;
+    h.voice = eh.engine.loadPresetVoice(id_s) catch |err| {
+        cAlloc().destroy(h);
+        setLastError(@errorName(err));
+        return .invalid_voice;
+    };
+    dst.* = h;
+    return .ok;
+}
+
+export fn ztts_voice_load_bytes_v1(engine: ?*EngineHandle, bytes: ?[*]const u8, len: usize, out: ?*?*VoiceHandle) Status {
+    const eh = engine orelse return .invalid_argument;
+    const ptr = bytes orelse return .invalid_argument;
+    const dst = out orelse return .invalid_argument;
+    dst.* = null;
+    if (len == 0) return .invalid_argument;
+    const h = cAlloc().create(VoiceHandle) catch return .out_of_memory;
+    h.voice = eh.engine.loadVoiceBytes(ptr[0..len]) catch |err| {
+        cAlloc().destroy(h);
+        setLastError(@errorName(err));
+        return .invalid_voice;
+    };
+    dst.* = h;
+    return .ok;
+}
+
+export fn ztts_voice_blend_v1(
+    engine: ?*EngineHandle,
+    name: ?[*:0]const u8,
+    entries: ?[*]const BlendEntry,
+    entry_count: usize,
+    traits: ?*const VoiceTraits,
+    out: ?*?*VoiceHandle,
+) Status {
+    const eh = engine orelse return .invalid_argument;
+    const ep = entries orelse return .invalid_argument;
+    const dst = out orelse return .invalid_argument;
+    dst.* = null;
+    if (entry_count == 0 or entry_count > 16) return .invalid_argument;
+
+    var comps: [16]tts.voice.Voice.BlendComponent = undefined;
+    for (0..entry_count) |i| {
+        const vid = ep[i].voice_id orelse return .invalid_argument;
+        comps[i] = .{
+            .voice_id = std.mem.span(vid),
+            .weight = ep[i].weight,
+            .prosody_weight = ep[i].prosody_weight,
+        };
+    }
+
+    var vt = tts.voice.Voice.Traits{};
+    var vp = tts.voice.Voice.Prosody{};
+    if (traits) |t| {
+        if (t.size < @sizeOf(VoiceTraits)) return .invalid_argument;
+        vt = .{ .age = t.age, .depth = t.depth, .warmth = t.warmth, .rasp = t.rasp, .breathiness = t.breathiness, .expressiveness = if (t.expressiveness > 0) t.expressiveness else 1.0 };
+        vp = .{
+            .speaking_rate = if (t.speaking_rate > 0) t.speaking_rate else 1.0,
+            .pitch_semitones = t.pitch_semitones,
+            .formant_shift = if (t.formant_shift > 0) t.formant_shift else 1.0,
+        };
+    }
+
+    const vname = if (name) |n| std.mem.span(n) else "blended";
+    const h = cAlloc().create(VoiceHandle) catch return .out_of_memory;
+    h.voice = eh.engine.blendVoices(vname, comps[0..entry_count], vt, vp, .{}) catch |err| {
+        cAlloc().destroy(h);
+        setLastError(@errorName(err));
+        return .invalid_voice;
+    };
+    dst.* = h;
+    return .ok;
+}
+
+export fn ztts_voice_clone_pcm_v1(
+    engine: ?*EngineHandle,
+    name: ?[*:0]const u8,
+    pcm: ?[*]const f32,
+    sample_count: usize,
+    sample_rate: u32,
+    refine_steps: u32,
+    out: ?*?*VoiceHandle,
+) Status {
+    const eh = engine orelse return .invalid_argument;
+    const pp = pcm orelse return .invalid_argument;
+    const dst = out orelse return .invalid_argument;
+    dst.* = null;
+    if (sample_count == 0 or sample_rate < 8000) return .invalid_argument;
+
+    const vname = if (name) |n| std.mem.span(n) else "cloned";
+    const h = cAlloc().create(VoiceHandle) catch return .out_of_memory;
+    h.voice = eh.engine.cloneFromPcm(pp[0..sample_count], sample_rate, .{
+        .name = vname,
+        .id = vname,
+        .refine_steps = refine_steps,
+    }) catch |err| {
+        cAlloc().destroy(h);
+        setLastError(@errorName(err));
+        return .invalid_audio;
+    };
+    dst.* = h;
+    return .ok;
+}
+
+export fn ztts_voice_pack_v1(voice: ?*const VoiceHandle, out_bytes: ?*?[*]u8, out_len: ?*usize) Status {
+    const vh = voice orelse return .invalid_argument;
+    const ob = out_bytes orelse return .invalid_argument;
+    const ol = out_len orelse return .invalid_argument;
+    ob.* = null;
+    ol.* = 0;
+    const data = tts.voice.pack.writeZvoice(cAlloc(), &vh.voice) catch |err| {
+        setLastError(@errorName(err));
+        return .out_of_memory;
+    };
+    ob.* = data.ptr;
+    ol.* = data.len;
+    return .ok;
+}
+
+export fn ztts_voice_destroy_v1(voice: ?*VoiceHandle) void {
+    const vh = voice orelse return;
+    vh.voice.deinit(cAlloc());
+    cAlloc().destroy(vh);
+}
+
+export fn ztts_synthesize_v1(
+    engine: ?*EngineHandle,
+    voice: ?*const VoiceHandle,
+    text: ?[*]const u8,
+    text_len: usize,
+    opts: ?*const SynthOptions,
+    out: ?*?*AudioHandle,
+) Status {
+    const eh = engine orelse return .invalid_argument;
+    const vh = voice orelse return .invalid_argument;
+    const tp = text orelse return .invalid_argument;
+    const dst = out orelse return .invalid_argument;
+    dst.* = null;
+    if (text_len == 0) return .invalid_argument;
+
+    var so = tts.SynthOptions{};
+    if (opts) |o| {
+        if (o.size < @sizeOf(SynthOptions)) return .invalid_argument;
+        so.engine = switch (o.engine) {
+            1 => .kokoro,
+            2 => .vits,
+            3 => .formant,
+            else => .auto,
+        };
+        if (o.locale) |l| so.locale = tts.Locale.parse(std.mem.span(l));
+        if (o.style) |s| so.style = std.mem.span(s);
+        so.speed = o.speed;
+        so.pitch_semitones = o.pitch_semitones;
+        so.sample_rate = o.sample_rate;
+        if (o.seed != 0) so.seed = o.seed;
+        so.apply_fx = (o.apply_fx != 0);
+        so.strict_markup = (o.strict_markup != 0);
+    }
+
+    const res = eh.engine.synthesize(&vh.voice, tp[0..text_len], so) catch |err| {
+        setLastError(@errorName(err));
+        return switch (err) {
+            error.TextTooLarge => .text_too_large,
+            error.OutOfMemory => .out_of_memory,
+            else => .synthesis_failed,
+        };
+    };
+    const ipa_z = cAlloc().allocSentinel(u8, res.ipa.len, 0) catch {
+        var r_mut = res;
+        r_mut.deinit(cAlloc());
+        return .out_of_memory;
+    };
+    @memcpy(ipa_z, res.ipa);
+    const h = cAlloc().create(AudioHandle) catch {
+        cAlloc().free(ipa_z);
+        var r_mut = res;
+        r_mut.deinit(cAlloc());
+        return .out_of_memory;
+    };
+    h.* = .{ .result = res, .ipa_z = ipa_z };
+    dst.* = h;
+    return .ok;
+}
+
+export fn ztts_audio_samples_v1(audio: ?*const AudioHandle, out_len: ?*usize) ?[*]const f32 {
+    const ah = audio orelse return null;
+    if (out_len) |ol| ol.* = ah.result.samples.len;
+    return ah.result.samples.ptr;
+}
+
+export fn ztts_audio_sample_rate_v1(audio: ?*const AudioHandle) u32 {
+    const ah = audio orelse return 0;
+    return ah.result.sample_rate;
+}
+
+export fn ztts_audio_ipa_v1(audio: ?*const AudioHandle) [*:0]const u8 {
+    const ah = audio orelse return "";
+    return ah.ipa_z.ptr;
+}
+
+export fn ztts_audio_lufs_v1(audio: ?*const AudioHandle) f32 {
+    const ah = audio orelse return -70.0;
+    return ah.result.lufs;
+}
+
+export fn ztts_audio_encode_v1(audio: ?*const AudioHandle, format: u32, out_bytes: ?*?[*]u8, out_len: ?*usize) Status {
+    const ah = audio orelse return .invalid_argument;
+    const ob = out_bytes orelse return .invalid_argument;
+    const ol = out_len orelse return .invalid_argument;
+    ob.* = null;
+    ol.* = 0;
+
+    const fmt: tts.OutputFormat = switch (format) {
+        0 => .wav_s16,
+        1 => .wav_f32,
+        2 => .flac,
+        3 => .wav_adpcm,
+        4 => .pcm_s16,
+        5 => .pcm_f32,
+        else => return .unsupported,
+    };
+    const bytes = ah.result.encode(cAlloc(), fmt) catch |err| {
+        setLastError(@errorName(err));
+        return .synthesis_failed;
+    };
+    ob.* = bytes.ptr;
+    ol.* = bytes.len;
+    return .ok;
+}
+
+export fn ztts_bytes_free_v1(bytes: ?[*]u8, len: usize) void {
+    const p = bytes orelse return;
+    if (len == 0) return;
+    cAlloc().free(p[0..len]);
+}
+
+pub const StreamCallbackFn = *const fn (
+    samples: [*]const f32,
+    sample_count: usize,
+    sample_rate: u32,
+    clause_index: usize,
+    total_clauses: usize,
+    user_data: ?*anyopaque,
+) callconv(.c) bool;
+
+export fn ztts_synthesize_stream_v1(
+    engine: ?*EngineHandle,
+    voice: ?*const VoiceHandle,
+    text: ?[*]const u8,
+    text_len: usize,
+    opts: ?*const SynthOptions,
+    callback: ?StreamCallbackFn,
+    user_data: ?*anyopaque,
+) Status {
+    const eh = engine orelse return .invalid_argument;
+    const vh = voice orelse return .invalid_argument;
+    const tp = text orelse return .invalid_argument;
+    const cb_fn = callback orelse return .invalid_argument;
+    if (text_len == 0) return .invalid_argument;
+
+    var so = tts.SynthOptions{};
+    if (opts) |o| {
+        if (o.size < @sizeOf(SynthOptions)) return .invalid_argument;
+        so.engine = switch (o.engine) {
+            1 => .kokoro,
+            2 => .vits,
+            3 => .formant,
+            else => .auto,
+        };
+        if (o.locale) |l| so.locale = tts.Locale.parse(std.mem.span(l));
+        if (o.style) |s| so.style = std.mem.span(s);
+        so.speed = o.speed;
+        so.pitch_semitones = o.pitch_semitones;
+        so.sample_rate = o.sample_rate;
+        if (o.seed != 0) so.seed = o.seed;
+        so.apply_fx = (o.apply_fx != 0);
+        so.strict_markup = (o.strict_markup != 0);
+    }
+
+    const Bridge = struct {
+        cb: StreamCallbackFn,
+        ud: ?*anyopaque,
+        fn invoke(raw: *anyopaque, chunk: tts.engine.StreamChunk) bool {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            return self.cb(chunk.samples.ptr, chunk.samples.len, chunk.sample_rate, chunk.clause_index, chunk.total_clauses, self.ud);
+        }
+    };
+    var bridge = Bridge{ .cb = cb_fn, .ud = user_data };
+    _ = eh.engine.synthesizeStream(&vh.voice, tp[0..text_len], so, @ptrCast(&bridge), Bridge.invoke) catch |err| {
+        setLastError(@errorName(err));
+        return .synthesis_failed;
+    };
+    return .ok;
+}
+
+export fn ztts_audio_destroy_v1(audio: ?*AudioHandle) void {
+    const ah = audio orelse return;
+    ah.result.deinit(cAlloc());
+    cAlloc().free(ah.ipa_z);
+    cAlloc().destroy(ah);
+}
+
+test "C ABI lifecycle: create engine, load Settlers III Jupiter, blend, pack, synthesize, encode" {
+    var eng: ?*EngineHandle = null;
+    try std.testing.expectEqual(Status.ok, ztts_engine_create_v1(null, &eng));
+    defer ztts_engine_destroy_v1(eng);
+
+    var jupiter: ?*VoiceHandle = null;
+    try std.testing.expectEqual(Status.ok, ztts_voice_load_preset_v1(eng, "settlers.jupiter", &jupiter));
+    defer ztts_voice_destroy_v1(jupiter);
+
+    var packed_ptr: ?[*]u8 = null;
+    var packed_len: usize = 0;
+    try std.testing.expectEqual(Status.ok, ztts_voice_pack_v1(jupiter, &packed_ptr, &packed_len));
+    defer ztts_bytes_free_v1(packed_ptr, packed_len);
+    try std.testing.expect(packed_len > 64);
+
+    const line = "Salve, Governor!";
+    var aud: ?*AudioHandle = null;
+    try std.testing.expectEqual(Status.ok, ztts_synthesize_v1(eng, jupiter, line.ptr, line.len, null, &aud));
+    defer ztts_audio_destroy_v1(aud);
+
+    var n_samp: usize = 0;
+    _ = ztts_audio_samples_v1(aud, &n_samp);
+    try std.testing.expect(n_samp > 4000);
+
+    var wav_ptr: ?[*]u8 = null;
+    var wav_len: usize = 0;
+    try std.testing.expectEqual(Status.ok, ztts_audio_encode_v1(aud, 0, &wav_ptr, &wav_len));
+    defer ztts_bytes_free_v1(wav_ptr, wav_len);
+    try std.testing.expect(wav_len > 44);
+}

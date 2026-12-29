@@ -1,0 +1,419 @@
+//! Local `zig-http` server hosting BOTH:
+//! - OpenAI-compatible TTS API (`POST /v1/audio/speech`, `GET /v1/models`, `GET /v1/audio/voices`, `GET /health`)
+//! - Interactive Voice Designer Studio (`GET /`, `GET /api/voices`, `POST /api/preview`, `POST /api/export`, `POST /api/clone`)
+const std = @import("std");
+const http = @import("http");
+const tts = @import("tts");
+
+const studio_html: []const u8 = @embedFile("studio_index.html");
+
+pub const ServerOptions = struct {
+    host: [4]u8 = .{ 127, 0, 0, 1 },
+    port: u16 = 8080,
+    threads: usize = 2,
+    studio_enabled: bool = true,
+    max_body_bytes: usize = 32 * 1024 * 1024,
+};
+
+pub const AppState = struct {
+    allocator: std.mem.Allocator,
+    engine: *const tts.TtsEngine,
+    opts: ServerOptions,
+};
+
+pub const ServerHandle = struct {
+    http_server: *http.Server,
+    state: *AppState,
+
+    pub fn start(allocator: std.mem.Allocator, engine: *const tts.TtsEngine, opts: ServerOptions) !ServerHandle {
+        const state = try allocator.create(AppState);
+        errdefer allocator.destroy(state);
+        state.* = .{ .allocator = allocator, .engine = engine, .opts = opts };
+
+        const srv = try allocator.create(http.Server);
+        errdefer allocator.destroy(srv);
+        srv.* = http.Server.init(allocator, .{
+            .address = .{ .ip = opts.host, .port = opts.port },
+            .threads = @max(1, @min(opts.threads, 4)),
+            .max_body_bytes = opts.max_body_bytes,
+            .request_timeout_ms = 120_000,
+        }, .{
+            .context = state,
+            .handle = handleRequest,
+        });
+        try srv.start();
+        return .{ .http_server = srv, .state = state };
+    }
+
+    pub fn port(self: *const ServerHandle) u16 {
+        return self.http_server.port;
+    }
+
+    pub fn stop(self: *ServerHandle) void {
+        self.http_server.stop();
+        self.state.allocator.destroy(self.http_server);
+        self.state.allocator.destroy(self.state);
+    }
+};
+
+fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, res: *http.Response) void {
+    const state: *AppState = @ptrCast(@alignCast(raw_ctx));
+    const path = req.target[0 .. std.mem.indexOfScalar(u8, req.target, '?') orelse req.target.len];
+
+    if (req.method == .GET and std.mem.eql(u8, path, "/health")) {
+        res.status = 200;
+        res.content_type = "application/json; charset=utf-8";
+        res.writeBody("{\"status\":\"ok\",\"service\":\"zig-tts\"}\n") catch {};
+        return;
+    }
+
+    if (req.method == .GET and std.mem.eql(u8, path, "/") and state.opts.studio_enabled) {
+        res.status = 200;
+        res.content_type = "text/html; charset=utf-8";
+        res.writeBody(studio_html) catch {};
+        return;
+    }
+
+    if (req.method == .GET and std.mem.eql(u8, path, "/v1/models")) {
+        res.status = 200;
+        res.content_type = "application/json; charset=utf-8";
+        res.writeBody("{\"object\":\"list\",\"data\":[{\"id\":\"kokoro-82m\",\"object\":\"model\"},{\"id\":\"vits-piper\",\"object\":\"model\"},{\"id\":\"formant-builtin\",\"object\":\"model\"}]}\n") catch {};
+        return;
+    }
+
+    if (req.method == .GET and (std.mem.eql(u8, path, "/v1/audio/voices") or std.mem.eql(u8, path, "/api/voices"))) {
+        handleListVoices(res);
+        return;
+    }
+
+    if (req.method == .POST and std.mem.eql(u8, path, "/v1/audio/speech")) {
+        handleOpenAiSpeech(state, req, res);
+        return;
+    }
+
+    if (req.method == .POST and std.mem.eql(u8, path, "/api/preview")) {
+        handleStudioPreview(state, req, res);
+        return;
+    }
+
+    if (req.method == .POST and std.mem.eql(u8, path, "/api/export")) {
+        handleStudioExport(state, req, res);
+        return;
+    }
+
+    if (req.method == .POST and std.mem.eql(u8, path, "/api/clone")) {
+        handleStudioClone(state, req, res);
+        return;
+    }
+
+    if (req.method == .POST and std.mem.eql(u8, path, "/api/blend")) {
+        handleStudioBlend(state, req, res);
+        return;
+    }
+
+    writeError(res, 404, "Not found");
+}
+
+fn handleListVoices(res: *http.Response) void {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(res.gpa);
+    out.append(res.gpa, '[') catch return;
+    for (tts.voice.presets.builtin_presets, 0..) |p, i| {
+        if (i > 0) out.append(res.gpa, ',') catch return;
+        out.appendSlice(res.gpa, p.json) catch return;
+    }
+    out.append(res.gpa, ']') catch return;
+    res.status = 200;
+    res.content_type = "application/json; charset=utf-8";
+    res.writeBody(out.items) catch {};
+}
+
+fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Response) void {
+    const parsed = std.json.parseFromSlice(std.json.Value, res.gpa, req.body, .{}) catch {
+        writeError(res, 400, "Invalid JSON body");
+        return;
+    };
+    defer parsed.deinit();
+    if (parsed.value != .object) {
+        writeError(res, 400, "Expected JSON object");
+        return;
+    }
+    const obj = parsed.value.object;
+    const input_v = obj.get("input") orelse {
+        writeError(res, 400, "Missing required `input` field");
+        return;
+    };
+    if (input_v != .string or input_v.string.len == 0) {
+        writeError(res, 400, "`input` must be a non-empty string");
+        return;
+    }
+    const voice_id = if (obj.get("voice")) |vv| (if (vv == .string) vv.string else "narrator") else "narrator";
+    const fmt_s = if (obj.get("response_format")) |fv| (if (fv == .string) fv.string else "wav") else "wav";
+    const fmt = tts.OutputFormat.parse(fmt_s) catch {
+        writeError(res, 400, "Unsupported response_format (supported: wav, flac, adpcm, pcm)");
+        return;
+    };
+    const speed: f32 = if (obj.get("speed")) |sv| switch (sv) {
+        .float => |f| @floatCast(f),
+        .integer => |n| @floatFromInt(n),
+        else => 0.0,
+    } else 0.0;
+    const style: ?[]const u8 = if (obj.get("style")) |sv| (if (sv == .string) sv.string else null) else null;
+    const want_stream = if (obj.get("stream")) |sv| (sv == .bool and sv.bool) else false;
+
+    var v = state.engine.loadPresetVoice(voice_id) catch {
+        writeError(res, 404, "Unknown voice preset");
+        return;
+    };
+    defer v.deinit(state.allocator);
+
+    if (want_stream) {
+        const StreamCollector = struct {
+            allocator: std.mem.Allocator,
+            pcm: std.ArrayList(f32) = .empty,
+            sample_rate: u32 = 24000,
+            clauses: usize = 0,
+            fn onChunk(raw: *anyopaque, chunk: tts.engine.StreamChunk) bool {
+                const self: *@This() = @ptrCast(@alignCast(raw));
+                self.sample_rate = chunk.sample_rate;
+                self.clauses += 1;
+                self.pcm.appendSlice(self.allocator, chunk.samples) catch return false;
+                return true;
+            }
+        };
+        var sc = StreamCollector{ .allocator = state.allocator };
+        defer sc.pcm.deinit(state.allocator);
+        _ = state.engine.synthesizeStream(&v, input_v.string, .{ .speed = speed, .style = style }, @ptrCast(&sc), StreamCollector.onChunk) catch {
+            writeError(res, 500, "Streaming synthesis failed");
+            return;
+        };
+        const encoded = tts.fx.master.encode(state.allocator, sc.pcm.items, sc.sample_rate, fmt) catch {
+            writeError(res, 500, "Audio encoding failed");
+            return;
+        };
+        defer state.allocator.free(encoded);
+        if (std.fmt.allocPrint(res.gpa, "X-TTS-Stream-Clauses: {d}", .{sc.clauses})) |hdr| {
+            res.addHeader(hdr) catch {};
+        } else |_| {}
+        res.status = 200;
+        res.content_type = fmt.mimeType();
+        res.writeBody(encoded) catch {};
+        return;
+    }
+
+    var audio_res = state.engine.synthesize(&v, input_v.string, .{ .speed = speed, .style = style }) catch {
+        writeError(res, 500, "Synthesis failed");
+        return;
+    };
+    defer audio_res.deinit(state.allocator);
+
+    const encoded = audio_res.encode(state.allocator, fmt) catch {
+        writeError(res, 500, "Audio encoding failed");
+        return;
+    };
+    defer state.allocator.free(encoded);
+
+    res.status = 200;
+    res.content_type = fmt.mimeType();
+    res.writeBody(encoded) catch {};
+}
+
+fn handleStudioPreview(state: *AppState, req: *const http.Request, res: *http.Response) void {
+    const parsed = std.json.parseFromSlice(std.json.Value, res.gpa, req.body, .{}) catch {
+        writeError(res, 400, "Invalid preview payload");
+        return;
+    };
+    defer parsed.deinit();
+    if (parsed.value != .object) {
+        writeError(res, 400, "Expected JSON object");
+        return;
+    }
+    const text_v = parsed.value.object.get("text") orelse {
+        writeError(res, 400, "Missing text");
+        return;
+    };
+    const voice_v = parsed.value.object.get("voice") orelse {
+        writeError(res, 400, "Missing voice recipe");
+        return;
+    };
+    if (text_v != .string or text_v.string.len == 0) {
+        writeError(res, 400, "Empty text");
+        return;
+    }
+
+    const vjson = std.json.Stringify.valueAlloc(res.gpa, voice_v, .{}) catch {
+        writeError(res, 500, "Serialization failed");
+        return;
+    };
+    defer res.gpa.free(vjson);
+
+    var v = tts.voice.pack.parseVoiceJson(state.allocator, vjson) catch {
+        writeError(res, 400, "Invalid voice recipe");
+        return;
+    };
+    defer v.deinit(state.allocator);
+
+    var audio_res = state.engine.synthesize(&v, text_v.string, .{}) catch {
+        writeError(res, 500, "Synthesis failed");
+        return;
+    };
+    defer audio_res.deinit(state.allocator);
+
+    const wav = audio_res.encode(state.allocator, .wav_s16) catch {
+        writeError(res, 500, "WAV encode failed");
+        return;
+    };
+    defer state.allocator.free(wav);
+
+    if (std.fmt.allocPrint(res.gpa, "X-TTS-LUFS: {d:.1}", .{audio_res.lufs})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    if (std.fmt.allocPrint(res.gpa, "X-TTS-IPA: {s}", .{audio_res.ipa})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+
+    res.status = 200;
+    res.content_type = "audio/wav";
+    res.writeBody(wav) catch {};
+}
+
+fn handleStudioExport(state: *AppState, req: *const http.Request, res: *http.Response) void {
+    var v = tts.voice.pack.parseVoiceJson(state.allocator, req.body) catch {
+        writeError(res, 400, "Invalid voice JSON");
+        return;
+    };
+    defer v.deinit(state.allocator);
+    const packed_bytes = tts.voice.pack.writeZvoice(state.allocator, &v) catch {
+        writeError(res, 500, "Failed to pack .zvoice");
+        return;
+    };
+    defer state.allocator.free(packed_bytes);
+    res.status = 200;
+    res.content_type = "application/octet-stream";
+    res.writeBody(packed_bytes) catch {};
+}
+
+fn handleStudioClone(state: *AppState, req: *const http.Request, res: *http.Response) void {
+    var cloned = tts.voice.clone.cloneFromAudioBytes(state.allocator, req.body, .{
+        .name = "Studio Cloned Voice",
+        .id = "custom.studio_clone",
+        .refine_steps = 15,
+    }) catch {
+        writeError(res, 400, "Provide a valid WAV recording (>= 1s of speech)");
+        return;
+    };
+    defer cloned.voice.deinit(state.allocator);
+    const packed_bytes = tts.voice.pack.writeZvoice(state.allocator, &cloned.voice) catch {
+        writeError(res, 500, "Failed to pack cloned .zvoice");
+        return;
+    };
+    defer state.allocator.free(packed_bytes);
+    if (std.fmt.allocPrint(res.gpa, "X-TTS-Clone-F0: {d:.1}", .{cloned.diagnostics.estimated_f0_hz})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    if (std.fmt.allocPrint(res.gpa, "X-TTS-Clone-Duration: {d:.2}", .{cloned.diagnostics.speech_duration_sec})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    res.status = 200;
+    res.content_type = "application/octet-stream";
+    res.writeBody(packed_bytes) catch {};
+}
+
+fn handleStudioBlend(state: *AppState, req: *const http.Request, res: *http.Response) void {
+    const parsed = std.json.parseFromSlice(std.json.Value, res.gpa, req.body, .{}) catch {
+        writeError(res, 400, "Invalid blend payload");
+        return;
+    };
+    defer parsed.deinit();
+    if (parsed.value != .object) {
+        writeError(res, 400, "Expected JSON object");
+        return;
+    }
+    const obj = parsed.value.object;
+    const text_v = obj.get("text") orelse {
+        writeError(res, 400, "Missing text");
+        return;
+    };
+    const entries_v = obj.get("entries") orelse {
+        writeError(res, 400, "Missing entries array");
+        return;
+    };
+    if (text_v != .string or text_v.string.len == 0 or entries_v != .array or entries_v.array.items.len == 0) {
+        writeError(res, 400, "Provide non-empty text and blend entries");
+        return;
+    }
+
+    var comps: [16]tts.voice.Voice.BlendComponent = undefined;
+    var count: usize = 0;
+    for (entries_v.array.items) |item| {
+        if (count >= 16 or item != .object) continue;
+        const vid = item.object.get("voice_id") orelse continue;
+        const wv = item.object.get("weight") orelse continue;
+        if (vid != .string) continue;
+        const w: f32 = switch (wv) {
+            .float => |f| @floatCast(f),
+            .integer => |n| @floatFromInt(n),
+            else => 0.0,
+        };
+        if (w <= 0.0) continue;
+        comps[count] = .{ .voice_id = vid.string, .weight = w };
+        count += 1;
+    }
+    if (count == 0) {
+        writeError(res, 400, "At least one blend entry must have positive weight");
+        return;
+    }
+    const name = if (obj.get("name")) |nv| (if (nv == .string) nv.string else "studio_blend") else "studio_blend";
+    var v = state.engine.blendVoices(name, comps[0..count], .{}, .{}, .{}) catch {
+        writeError(res, 400, "Blend failed");
+        return;
+    };
+    defer v.deinit(state.allocator);
+
+    var audio_res = state.engine.synthesize(&v, text_v.string, .{}) catch {
+        writeError(res, 500, "Synthesis failed");
+        return;
+    };
+    defer audio_res.deinit(state.allocator);
+
+    const wav = audio_res.encode(state.allocator, .wav_s16) catch {
+        writeError(res, 500, "WAV encode failed");
+        return;
+    };
+    defer state.allocator.free(wav);
+
+    if (std.fmt.allocPrint(res.gpa, "X-TTS-LUFS: {d:.1}", .{audio_res.lufs})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    if (std.fmt.allocPrint(res.gpa, "X-TTS-IPA: {s}", .{audio_res.ipa})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    res.status = 200;
+    res.content_type = "audio/wav";
+    res.writeBody(wav) catch {};
+}
+
+fn writeError(res: *http.Response, status: u16, msg: []const u8) void {
+    res.status = status;
+    res.content_type = "application/json; charset=utf-8";
+    const body = std.fmt.allocPrint(res.gpa, "{{\"error\":\"{s}\"}}\n", .{msg}) catch return;
+    res.writeBody(body) catch {};
+}
+
+pub fn parseHostIpv4(host: []const u8) ![4]u8 {
+    if (std.ascii.eqlIgnoreCase(host, "localhost")) return .{ 127, 0, 0, 1 };
+    var out: [4]u8 = undefined;
+    var it = std.mem.splitScalar(u8, host, '.');
+    for (0..4) |i| {
+        const part = it.next() orelse return error.InvalidHost;
+        out[i] = std.fmt.parseInt(u8, part, 10) catch return error.InvalidHost;
+    }
+    if (it.next() != null) return error.InvalidHost;
+    return out;
+}
+
+test "parseHostIpv4 parses localhost and IPv4" {
+    try std.testing.expectEqual([4]u8{ 127, 0, 0, 1 }, try parseHostIpv4("localhost"));
+    try std.testing.expectEqual([4]u8{ 127, 0, 0, 1 }, try parseHostIpv4("127.0.0.1"));
+    try std.testing.expectError(error.InvalidHost, parseHostIpv4("invalid"));
+}

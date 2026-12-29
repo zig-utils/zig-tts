@@ -1,0 +1,39 @@
+/* Strict C99 ABI smoke test for libzig-tts. */
+#include <string.h>
+
+#include "zig_tts.h"
+
+int main(void) {
+  if (ztts_version_v1() == 0) return 1;
+
+  ztts_engine_t *eng = NULL;
+  ztts_engine_options_v1 eopts;
+  memset(&eopts, 0, sizeof eopts);
+  eopts.size = sizeof eopts;
+  eopts.threads = 2;
+  eopts.allow_fallback = 1;
+  if (ztts_engine_create_v1(&eopts, &eng) != ZTTS_OK || !eng) return 2;
+
+  ztts_voice_t *jupiter = NULL;
+  if (ztts_voice_load_preset_v1(eng, "settlers.jupiter", &jupiter) != ZTTS_OK || !jupiter) return 3;
+
+  const char *line = "Fill the treasury with honest gold!";
+  ztts_audio_t *audio = NULL;
+  if (ztts_synthesize_v1(eng, jupiter, line, strlen(line), NULL, &audio) != ZTTS_OK || !audio) return 4;
+
+  size_t n_samples = 0;
+  const float *samples = ztts_audio_samples_v1(audio, &n_samples);
+  if (!samples || n_samples < 4000) return 5;
+  if (ztts_audio_sample_rate_v1(audio) != 24000) return 6;
+
+  uint8_t *wav = NULL;
+  size_t wav_len = 0;
+  if (ztts_audio_encode_v1(audio, ZTTS_FORMAT_WAV_S16, &wav, &wav_len) != ZTTS_OK || wav_len < 44) return 7;
+  if (memcmp(wav, "RIFF", 4) != 0) return 8;
+  ztts_bytes_free_v1(wav, wav_len);
+
+  ztts_audio_destroy_v1(audio);
+  ztts_voice_destroy_v1(jupiter);
+  ztts_engine_destroy_v1(eng);
+  return 0;
+}
