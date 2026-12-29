@@ -474,9 +474,9 @@ fn isSpelledAcronym(raw_word: []const u8) bool {
     }
     if (!has_vowel) return true; // Pure-consonant ALL-CAPS (`TTS`, `CLI`, `SDK`, `NPC`, `RTS`, `HTTP`, `PCM`, `SRT`, `VTT`, `FFT`)
     const known = [_][]const u8{
-        "API", "AI",   "UI",   "UX",  "IO",  "OS",   "IP",  "ID",
-        "URL", "URI",  "USB",  "CPU", "GPU", "SSD",  "EBU", "IPA",
-        "USA", "UK",   "EU",   "FAQ", "EOF", "UUID", "SSML",
+        "API", "AI",  "UI",  "UX",  "IO",  "OS",   "IP",   "ID",
+        "URL", "URI", "USB", "CPU", "GPU", "SSD",  "EBU",  "IPA",
+        "USA", "UK",  "EU",  "FAQ", "EOF", "UUID", "SSML",
     };
     for (known) |k| {
         if (std.mem.eql(u8, raw_word, k)) return true;
