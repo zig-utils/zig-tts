@@ -32,6 +32,24 @@ int main(void) {
   if (memcmp(wav, "RIFF", 4) != 0) return 8;
   ztts_bytes_free_v1(wav, wav_len);
 
+  uint8_t *ipa = NULL;
+  size_t ipa_len = 0;
+  if (ztts_phonemize_v1(eng, line, strlen(line), "en", &ipa, &ipa_len) != ZTTS_OK || !ipa || ipa_len < 4) return 9;
+  ztts_bytes_free_v1(ipa, ipa_len);
+
+  const char *dlg_json = "{\"sample_rate\":24000,\"stereo\":true,\"turns\":["
+                         "{\"voice\":\"alloy\",\"speaker\":\"Alloy\",\"text\":\"Ready.\",\"pan\":-0.4},"
+                         "{\"voice\":\"onyx\",\"speaker\":\"Onyx\",\"text\":\"Steady.\",\"pan\":0.4}]}";
+  uint8_t *dlg_wav = NULL;
+  size_t dlg_wav_len = 0;
+  uint8_t *dlg_vtt = NULL;
+  size_t dlg_vtt_len = 0;
+  if (ztts_render_dialogue_v1(eng, dlg_json, strlen(dlg_json), &dlg_wav, &dlg_wav_len, &dlg_vtt, &dlg_vtt_len) != ZTTS_OK) return 10;
+  if (!dlg_wav || dlg_wav_len < 44 || memcmp(dlg_wav, "RIFF", 4) != 0) return 11;
+  if (!dlg_vtt || dlg_vtt_len < 16 || memcmp(dlg_vtt, "WEBVTT", 6) != 0) return 12;
+  ztts_bytes_free_v1(dlg_wav, dlg_wav_len);
+  ztts_bytes_free_v1(dlg_vtt, dlg_vtt_len);
+
   ztts_audio_destroy_v1(audio);
   ztts_voice_destroy_v1(jupiter);
   ztts_engine_destroy_v1(eng);

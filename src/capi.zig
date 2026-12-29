@@ -233,6 +233,126 @@ export fn ztts_voice_clone_pcm_v1(
     return .ok;
 }
 
+export fn ztts_voice_clone_bytes_v1(
+    engine: ?*EngineHandle,
+    name: ?[*:0]const u8,
+    audio_bytes: ?[*]const u8,
+    audio_len: usize,
+    refine_steps: u32,
+    out: ?*?*VoiceHandle,
+) Status {
+    _ = engine orelse return .invalid_argument;
+    const ap = audio_bytes orelse return .invalid_argument;
+    const dst = out orelse return .invalid_argument;
+    dst.* = null;
+    if (audio_len == 0) return .invalid_argument;
+
+    const vname = if (name) |n| std.mem.span(n) else "cloned";
+    const h = cAlloc().create(VoiceHandle) catch return .out_of_memory;
+    const res = tts.voice.clone.cloneFromAudioBytes(cAlloc(), ap[0..audio_len], .{
+        .name = vname,
+        .id = vname,
+        .refine_steps = refine_steps,
+    }) catch |err| {
+        cAlloc().destroy(h);
+        setLastError(@errorName(err));
+        return .invalid_audio;
+    };
+    h.voice = res.voice;
+    dst.* = h;
+    return .ok;
+}
+
+export fn ztts_phonemize_v1(
+    engine: ?*EngineHandle,
+    text: ?[*]const u8,
+    text_len: usize,
+    locale: ?[*:0]const u8,
+    out_ipa: ?*?[*]u8,
+    out_len: ?*usize,
+) Status {
+    const eh = engine orelse return .invalid_argument;
+    const tp = text orelse return .invalid_argument;
+    const oi = out_ipa orelse return .invalid_argument;
+    const ol = out_len orelse return .invalid_argument;
+    oi.* = null;
+    ol.* = 0;
+    if (text_len == 0) return .invalid_argument;
+
+    const loc = if (locale) |l| tts.Locale.parse(std.mem.span(l)) else .en;
+    var g2p = tts.g2p.frontend.phonemize(cAlloc(), tp[0..text_len], .{
+        .locale = loc,
+        .secondary_lexicon = &eh.engine.global_lexicon,
+    }) catch |err| {
+        setLastError(@errorName(err));
+        return switch (err) {
+            error.TextTooLarge => .text_too_large,
+            error.OutOfMemory => .out_of_memory,
+            else => .synthesis_failed,
+        };
+    };
+    defer g2p.deinit(cAlloc());
+
+    const duped = cAlloc().dupe(u8, g2p.full_ipa) catch return .out_of_memory;
+    oi.* = duped.ptr;
+    ol.* = duped.len;
+    return .ok;
+}
+
+export fn ztts_render_dialogue_v1(
+    engine: ?*EngineHandle,
+    script_json: ?[*]const u8,
+    json_len: usize,
+    out_wav: ?*?[*]u8,
+    out_wav_len: ?*usize,
+    out_vtt: ?*?[*]u8,
+    out_vtt_len: ?*usize,
+) Status {
+    const eh = engine orelse return .invalid_argument;
+    const jp = script_json orelse return .invalid_argument;
+    const ow = out_wav orelse return .invalid_argument;
+    const owl = out_wav_len orelse return .invalid_argument;
+    ow.* = null;
+    owl.* = 0;
+    if (out_vtt) |ov| ov.* = null;
+    if (out_vtt_len) |ovl| ovl.* = 0;
+    if (json_len == 0) return .invalid_argument;
+
+    var script = tts.batch.Dialogue.parseScriptJson(cAlloc(), jp[0..json_len]) catch |err| {
+        setLastError(@errorName(err));
+        return .invalid_argument;
+    };
+    defer script.deinit(cAlloc());
+
+    var res = tts.batch.Dialogue.renderDialogue(cAlloc(), &eh.engine, &script, .auto) catch |err| {
+        setLastError(@errorName(err));
+        return switch (err) {
+            error.OutOfMemory => .out_of_memory,
+            else => .synthesis_failed,
+        };
+    };
+    defer res.deinit(cAlloc());
+
+    const wav = res.encodeWav(cAlloc()) catch |err| {
+        setLastError(@errorName(err));
+        return .synthesis_failed;
+    };
+    errdefer cAlloc().free(wav);
+
+    if (out_vtt != null and out_vtt_len != null) {
+        const vtt = res.renderWebVtt(cAlloc()) catch |err| {
+            setLastError(@errorName(err));
+            return .synthesis_failed;
+        };
+        out_vtt.?.* = vtt.ptr;
+        out_vtt_len.?.* = vtt.len;
+    }
+
+    ow.* = wav.ptr;
+    owl.* = wav.len;
+    return .ok;
+}
+
 export fn ztts_voice_pack_v1(voice: ?*const VoiceHandle, out_bytes: ?*?[*]u8, out_len: ?*usize) Status {
     const vh = voice orelse return .invalid_argument;
     const ob = out_bytes orelse return .invalid_argument;

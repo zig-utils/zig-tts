@@ -230,6 +230,47 @@ fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     var engine = try tts.TtsEngine.init(gpa, .{});
     defer engine.deinit();
 
+    if (std.mem.eql(u8, sub, "audition") and args.len >= 2) {
+        const vid = args[1];
+        var out_path: []const u8 = "audition.wav";
+        var play_audio = false;
+        var i: usize = 2;
+        while (i < args.len) : (i += 1) {
+            if ((std.mem.eql(u8, args[i], "-o") or std.mem.eql(u8, args[i], "--output")) and i + 1 < args.len) {
+                i += 1;
+                out_path = args[i];
+            } else if (std.mem.eql(u8, args[i], "--play")) {
+                play_audio = true;
+            }
+        }
+        var v = try loadVoiceAuto(gpa, io, &engine, vid);
+        defer v.deinit(gpa);
+        const line: []const u8 = switch (v.locale) {
+            .de => "Willkommen! Euer Gebiet und Eure Siedlung stehen bereit.",
+            .fr => "Bienvenue! Votre territoire et votre colonie sont prêts.",
+            .en => "Greetings, Commander! Raise the banners and let our voices carry across the realm.",
+        };
+        var res = try engine.synthesize(&v, line, .{});
+        defer res.deinit(gpa);
+        const wav = try res.encode(gpa, .wav_s16);
+        defer gpa.free(wav);
+        try writeFileAll(io, out_path, wav);
+        try out.print("auditioned {s} ({s}) -> {s} ({d} bytes, {d:.1} LUFS)\n", .{ v.name, v.id, out_path, wav.len, res.lufs });
+        if (play_audio) {
+            const builtin = @import("builtin");
+            const pcmd: ?[]const u8 = switch (builtin.os.tag) {
+                .macos => "afplay",
+                .linux => "aplay",
+                else => null,
+            };
+            if (pcmd) |pc| {
+                var child = std.process.spawn(io, .{ .argv = &.{ pc, out_path } }) catch return;
+                _ = child.wait(io) catch {};
+            }
+        }
+        return;
+    }
+
     if (std.mem.eql(u8, sub, "inspect") and args.len >= 2) {
         var v = try loadVoiceAuto(gpa, io, &engine, args[1]);
         defer v.deinit(gpa);
@@ -369,11 +410,15 @@ fn cmdBatch(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     var eng_pref: tts.voice.Voice.EnginePreference = .auto;
     var force_rebuild = false;
     var force_vtt = false;
+    var workers: usize = 2;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--engine") and i + 1 < args.len) {
             i += 1;
             eng_pref = tts.voice.Voice.EnginePreference.parse(args[i]);
+        } else if (std.mem.eql(u8, args[i], "--workers") and i + 1 < args.len) {
+            i += 1;
+            workers = try std.fmt.parseInt(usize, args[i], 10);
         } else if (std.mem.eql(u8, args[i], "--force")) {
             force_rebuild = true;
         } else if (std.mem.eql(u8, args[i], "--vtt")) {
@@ -389,7 +434,7 @@ fn cmdBatch(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     var engine = try tts.TtsEngine.init(gpa, .{});
     defer engine.deinit();
 
-    const summary = try tts.batch.Pipeline.runBatchWithOptions(gpa, io, &engine, &manifest, eng_pref, force_rebuild);
+    const summary = try tts.batch.Pipeline.runBatchParallel(gpa, io, &engine, &manifest, eng_pref, force_rebuild, workers);
     try out.print("batch complete: {d} generated, {d} cached ({d} total), {d} bytes written -> {s}\n", .{
         summary.generated,
         summary.cached,

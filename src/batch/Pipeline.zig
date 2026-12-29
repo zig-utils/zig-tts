@@ -222,6 +222,33 @@ pub fn runBatchWithOptions(
     engine_override: voice_mod.EnginePreference,
     force_rebuild: bool,
 ) !BatchSummary {
+    return runBatchParallel(allocator, io, engine, manifest, engine_override, force_rebuild, 2);
+}
+
+const EntryOutput = struct {
+    cached: bool = false,
+    generated: bool = false,
+    bytes_written: usize = 0,
+    duration_ms: u32 = 0,
+    lufs: f32 = -16.0,
+    locale_code: []const u8 = "en",
+    short_hash: [16]u8 = @splat('0'),
+    lip_sync: [16]u8 = @splat(0),
+    safe_id: []u8 = &.{},
+    err: ?anyerror = null,
+};
+
+/// Run a complete incremental batch build with bounded parallelism (`workers` clamped to `1..2`),
+/// skipping unchanged cues via SHA-256 cache verification, writing audio + optional WebVTT + manifest.
+pub fn runBatchParallel(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    engine: *const engine_mod.TtsEngine,
+    manifest: *const BatchManifest,
+    engine_override: voice_mod.EnginePreference,
+    force_rebuild: bool,
+    requested_workers: usize,
+) !BatchSummary {
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(io, manifest.out_dir);
     if (std.fs.path.dirname(manifest.manifest_out)) |mdir| {
@@ -291,132 +318,190 @@ pub fn runBatchWithOptions(
         } else |_| {}
     }
 
+    const results = try allocator.alloc(EntryOutput, manifest.entries.len);
+    defer {
+        for (results) |r| {
+            if (r.safe_id.len > 0) allocator.free(r.safe_id);
+        }
+        allocator.free(results);
+    }
+    @memset(results, .{});
+
+    const WorkerCtx = struct {
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        engine: *const engine_mod.TtsEngine,
+        manifest: *const BatchManifest,
+        engine_override: voice_mod.EnginePreference,
+        prev_cache: *const std.StringHashMap(CachedEntry),
+        results: []EntryOutput,
+        next_idx: std.atomic.Value(usize),
+
+        fn run(self: *@This()) void {
+            const local_cwd = std.Io.Dir.cwd();
+            while (true) {
+                const idx = self.next_idx.fetchAdd(1, .monotonic);
+                if (idx >= self.manifest.entries.len) break;
+                const entry = self.manifest.entries[idx];
+                self.processOne(local_cwd, idx, entry) catch |err| {
+                    self.results[idx].err = err;
+                };
+            }
+        }
+
+        fn processOne(self: *@This(), local_cwd: std.Io.Dir, idx: usize, entry: BatchEntry) !void {
+            const a = self.allocator;
+            var voice = self.engine.loadPresetVoice(entry.voice) catch blk: {
+                const f = try local_cwd.openFile(self.io, entry.voice, .{});
+                defer f.close(self.io);
+                const st = try f.stat(self.io);
+                const raw = try a.alloc(u8, @intCast(st.size));
+                defer a.free(raw);
+                const n = try f.readPositionalAll(self.io, raw, 0);
+                break :blk try self.engine.loadVoiceBytes(raw[0..n]);
+            };
+            defer voice.deinit(a);
+
+            const vjson = try pack.writeVoiceJson(a, &voice);
+            defer a.free(vjson);
+            const hash_hex = entryCacheHex(entry, vjson, self.manifest.sample_rate);
+            const short_hash = hash_hex[0..16];
+            const safe_id = try sanitizeFileId(a, entry.id);
+
+            self.results[idx].safe_id = safe_id;
+            self.results[idx].short_hash = short_hash.*;
+            self.results[idx].locale_code = (entry.locale orelse voice.locale).code();
+
+            // Check incremental cache hit
+            if (self.prev_cache.get(entry.id)) |ce| {
+                if (std.mem.eql(u8, ce.sha256, short_hash)) {
+                    var all_present = true;
+                    for (self.manifest.formats) |fmt| {
+                        const rel_name = try std.fmt.allocPrint(a, "{s}.{s}", .{ safe_id, fmt.extension() });
+                        defer a.free(rel_name);
+                        const full_path = try std.fs.path.join(a, &.{ self.manifest.out_dir, rel_name });
+                        defer a.free(full_path);
+                        if (!fileExistsNonEmpty(self.io, full_path)) {
+                            all_present = false;
+                            break;
+                        }
+                    }
+                    if (all_present and self.manifest.emit_vtt) {
+                        const vtt_rel = try std.fmt.allocPrint(a, "{s}.vtt", .{safe_id});
+                        defer a.free(vtt_rel);
+                        const vtt_path = try std.fs.path.join(a, &.{ self.manifest.out_dir, vtt_rel });
+                        defer a.free(vtt_path);
+                        if (!fileExistsNonEmpty(self.io, vtt_path)) all_present = false;
+                    }
+                    if (all_present) {
+                        self.results[idx].cached = true;
+                        self.results[idx].duration_ms = ce.duration_ms;
+                        self.results[idx].lufs = ce.lufs;
+                        self.results[idx].lip_sync = ce.lip_sync;
+                        return;
+                    }
+                }
+            }
+
+            var res = try self.engine.synthesize(&voice, entry.text, .{
+                .engine = self.engine_override,
+                .locale = entry.locale,
+                .style = entry.style,
+                .sample_rate = self.manifest.sample_rate,
+            });
+            defer res.deinit(a);
+
+            const dur_ms: u32 = @intFromFloat(@as(f64, @floatFromInt(res.samples.len)) * 1000.0 / @as(f64, @floatFromInt(@max(res.sample_rate, 1))));
+            self.results[idx].generated = true;
+            self.results[idx].duration_ms = dur_ms;
+            self.results[idx].lufs = res.lufs;
+            self.results[idx].lip_sync = computeLipSyncEnvelope(res.samples);
+
+            var written: usize = 0;
+            for (self.manifest.formats) |fmt| {
+                const encoded = try res.encode(a, fmt);
+                defer a.free(encoded);
+                const rel_name = try std.fmt.allocPrint(a, "{s}.{s}", .{ safe_id, fmt.extension() });
+                defer a.free(rel_name);
+                const full_path = try std.fs.path.join(a, &.{ self.manifest.out_dir, rel_name });
+                defer a.free(full_path);
+
+                const out_file = try local_cwd.createFile(self.io, full_path, .{ .truncate = true });
+                defer out_file.close(self.io);
+                try out_file.writeStreamingAll(self.io, encoded);
+                written += encoded.len;
+            }
+            if (self.manifest.emit_vtt) {
+                const vtt_rel = try std.fmt.allocPrint(a, "{s}.vtt", .{safe_id});
+                defer a.free(vtt_rel);
+                const vtt_path = try std.fs.path.join(a, &.{ self.manifest.out_dir, vtt_rel });
+                defer a.free(vtt_path);
+                written += try writeWebVttFile(a, self.io, vtt_path, dur_ms, entry.text);
+            }
+            self.results[idx].bytes_written = written;
+        }
+    };
+
+    var wctx = WorkerCtx{
+        .allocator = allocator,
+        .io = io,
+        .engine = engine,
+        .manifest = manifest,
+        .engine_override = engine_override,
+        .prev_cache = &prev_cache,
+        .results = results,
+        .next_idx = std.atomic.Value(usize).init(0),
+    };
+
+    // Bounded parallelism: at most 2 workers (1 spawned + main thread) to stay memory-safe on 18 GB hosts
+    const n_workers = @max(1, @min(requested_workers, @min(@as(usize, 2), manifest.entries.len)));
+    if (n_workers == 2) {
+        if (std.Thread.spawn(.{}, WorkerCtx.run, .{&wctx})) |th| {
+            wctx.run();
+            th.join();
+        } else |_| {
+            wctx.run();
+        }
+    } else {
+        wctx.run();
+    }
+
     var summary = BatchSummary{ .total = manifest.entries.len };
     var out_json: std.ArrayList(u8) = .empty;
     defer out_json.deinit(allocator);
-
     try out_json.appendSlice(allocator, "{\n  \"schema\": \"zig-tts/cue-manifest/v1\",\n  \"cues\": {\n");
 
+    var line_buf: [512]u8 = undefined;
     for (manifest.entries, 0..) |entry, idx| {
-        var voice = engine.loadPresetVoice(entry.voice) catch blk: {
-            const f = try cwd.openFile(io, entry.voice, .{});
-            defer f.close(io);
-            const st = try f.stat(io);
-            const raw = try allocator.alloc(u8, @intCast(st.size));
-            defer allocator.free(raw);
-            const n = try f.readPositionalAll(io, raw, 0);
-            break :blk try engine.loadVoiceBytes(raw[0..n]);
-        };
-        defer voice.deinit(allocator);
-
-        const vjson = try pack.writeVoiceJson(allocator, &voice);
-        defer allocator.free(vjson);
-        const hash_hex = entryCacheHex(entry, vjson, manifest.sample_rate);
-        const short_hash = hash_hex[0..16];
-        const safe_id = try sanitizeFileId(allocator, entry.id);
-        defer allocator.free(safe_id);
-
-        // Check incremental cache hit: matching SHA-256 AND every target format file exists on disk
-        var cache_hit: ?CachedEntry = null;
-        if (prev_cache.get(entry.id)) |ce| {
-            if (std.mem.eql(u8, ce.sha256, short_hash)) {
-                var all_present = true;
-                for (manifest.formats) |fmt| {
-                    const rel_name = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ safe_id, fmt.extension() });
-                    defer allocator.free(rel_name);
-                    const full_path = try std.fs.path.join(allocator, &.{ manifest.out_dir, rel_name });
-                    defer allocator.free(full_path);
-                    if (!fileExistsNonEmpty(io, full_path)) {
-                        all_present = false;
-                        break;
-                    }
-                }
-                if (all_present) cache_hit = ce;
-            }
-        }
+        const r = results[idx];
+        if (r.err) |e| return e;
+        if (r.cached) summary.cached += 1;
+        if (r.generated) summary.generated += 1;
+        summary.bytes_written += r.bytes_written;
 
         if (idx > 0) try out_json.appendSlice(allocator, ",\n");
-        var line_buf: [512]u8 = undefined;
-
-        if (cache_hit) |hit| {
-            summary.cached += 1;
-            try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "    \"{s}\": {{\"voice\":\"{s}\",\"locale\":\"{s}\",\"durationMs\":{d},\"lufs\":{d:.1},\"sha256\":\"{s}\",\"lipSync\":[", .{
-                entry.id,
-                entry.voice,
-                (entry.locale orelse voice.locale).code(),
-                hit.duration_ms,
-                hit.lufs,
-                short_hash,
-            }));
-            for (hit.lip_sync, 0..) |lv, bi| {
-                if (bi > 0) try out_json.append(allocator, ',');
-                try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "{d}", .{lv}));
-            }
-            try out_json.appendSlice(allocator, "],\"files\":{");
-            for (manifest.formats, 0..) |fmt, fi| {
-                const rel_name = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ safe_id, fmt.extension() });
-                defer allocator.free(rel_name);
-                if (fi > 0) try out_json.append(allocator, ',');
-                try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "\"{s}\":\"{s}\"", .{ @tagName(fmt), rel_name }));
-            }
-            if (manifest.emit_vtt) {
-                const vtt_rel = try std.fmt.allocPrint(allocator, "{s}.vtt", .{safe_id});
-                defer allocator.free(vtt_rel);
-                try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, ",\"vtt\":\"{s}\"", .{vtt_rel}));
-            }
-            try out_json.appendSlice(allocator, "}}");
-            continue;
-        }
-
-        var res = try engine.synthesize(&voice, entry.text, .{
-            .engine = engine_override,
-            .locale = entry.locale,
-            .style = entry.style,
-            .sample_rate = manifest.sample_rate,
-        });
-        defer res.deinit(allocator);
-        summary.generated += 1;
-
-        const dur_ms: u32 = @intFromFloat(@as(f64, @floatFromInt(res.samples.len)) * 1000.0 / @as(f64, @floatFromInt(@max(res.sample_rate, 1))));
-        const lip_env = computeLipSyncEnvelope(res.samples);
-
         try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "    \"{s}\": {{\"voice\":\"{s}\",\"locale\":\"{s}\",\"durationMs\":{d},\"lufs\":{d:.1},\"sha256\":\"{s}\",\"lipSync\":[", .{
             entry.id,
             entry.voice,
-            (entry.locale orelse voice.locale).code(),
-            dur_ms,
-            res.lufs,
-            short_hash,
+            r.locale_code,
+            r.duration_ms,
+            r.lufs,
+            r.short_hash,
         }));
-        for (lip_env, 0..) |lv, bi| {
+        for (r.lip_sync, 0..) |lv, bi| {
             if (bi > 0) try out_json.append(allocator, ',');
             try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "{d}", .{lv}));
         }
         try out_json.appendSlice(allocator, "],\"files\":{");
-
         for (manifest.formats, 0..) |fmt, fi| {
-            const encoded = try res.encode(allocator, fmt);
-            defer allocator.free(encoded);
-            const ext = fmt.extension();
-            const rel_name = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ safe_id, ext });
+            const rel_name = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ r.safe_id, fmt.extension() });
             defer allocator.free(rel_name);
-            const full_path = try std.fs.path.join(allocator, &.{ manifest.out_dir, rel_name });
-            defer allocator.free(full_path);
-
-            const out_file = try cwd.createFile(io, full_path, .{ .truncate = true });
-            defer out_file.close(io);
-            try out_file.writeStreamingAll(io, encoded);
-            summary.bytes_written += encoded.len;
-
             if (fi > 0) try out_json.append(allocator, ',');
             try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "\"{s}\":\"{s}\"", .{ @tagName(fmt), rel_name }));
         }
         if (manifest.emit_vtt) {
-            const vtt_rel = try std.fmt.allocPrint(allocator, "{s}.vtt", .{safe_id});
+            const vtt_rel = try std.fmt.allocPrint(allocator, "{s}.vtt", .{r.safe_id});
             defer allocator.free(vtt_rel);
-            const vtt_path = try std.fs.path.join(allocator, &.{ manifest.out_dir, vtt_rel });
-            defer allocator.free(vtt_path);
-            summary.bytes_written += try writeWebVttFile(allocator, io, vtt_path, dur_ms, entry.text);
             try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, ",\"vtt\":\"{s}\"", .{vtt_rel}));
         }
         try out_json.appendSlice(allocator, "}}");

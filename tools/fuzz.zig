@@ -16,14 +16,19 @@ pub fn main(init: std.process.Init) !void {
         const len = random.uintLessThan(usize, buf.len + 1);
         random.bytes(buf[0..len]);
 
-        // Fuzz markup parser
-        if (tts.g2p.markup.parseMarkup(init.gpa, buf[0..len], false)) |spans| {
+        // Fuzz markup parser (lenient + strict SSML)
+        if (tts.g2p.markup.parseMarkup(init.gpa, buf[0..len], (iter & 1) == 1)) |spans| {
             init.gpa.free(spans);
         } else |_| {}
 
-        // Fuzz G2P frontend (only small printable-biased slices every 8th iter to keep fuzz fast)
+        // Fuzz multilingual G2P frontends (EN / DE / FR)
         if ((iter & 7) == 0 and len <= 128) {
-            if (tts.g2p.frontend.phonemize(init.gpa, buf[0..len], .{ .locale = .en })) |res_val| {
+            const loc: tts.Locale = switch ((iter >> 3) % 3) {
+                0 => .en,
+                1 => .de,
+                else => .fr,
+            };
+            if (tts.g2p.frontend.phonemize(init.gpa, buf[0..len], .{ .locale = loc })) |res_val| {
                 var r = res_val;
                 r.deinit(init.gpa);
             } else |_| {}
@@ -44,6 +49,18 @@ pub fn main(init: std.process.Init) !void {
         if (tts.batch.Pipeline.parseManifest(init.gpa, buf[0..len])) |m_val| {
             var m = m_val;
             m.deinit(init.gpa);
+        } else |_| {}
+
+        // Fuzz stereo dialogue JSON parser
+        if (tts.batch.Dialogue.parseScriptJson(init.gpa, buf[0..len])) |s_val| {
+            var s = s_val;
+            s.deinit(init.gpa);
+        } else |_| {}
+
+        // Fuzz Piper VITS .onnx.json config parser
+        if (tts.engine.vits.parsePiperConfigJson(init.gpa, buf[0..len])) |cfg_val| {
+            var cfg = cfg_val;
+            cfg.deinit();
         } else |_| {}
     }
 

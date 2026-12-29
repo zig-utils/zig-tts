@@ -115,6 +115,28 @@ ztts_status_t ztts_voice_clone_pcm_v1(
     uint32_t sample_rate,
     uint32_t refine_steps,
     ztts_voice_t **out);
+ztts_status_t ztts_voice_clone_bytes_v1(
+    ztts_engine_t *engine,
+    const char *name,
+    const uint8_t *audio_bytes,
+    size_t audio_len,
+    uint32_t refine_steps,
+    ztts_voice_t **out);
+ztts_status_t ztts_phonemize_v1(
+    ztts_engine_t *engine,
+    const char *text,
+    size_t text_len,
+    const char *locale,
+    uint8_t **out_ipa,
+    size_t *out_len);
+ztts_status_t ztts_render_dialogue_v1(
+    ztts_engine_t *engine,
+    const char *script_json,
+    size_t json_len,
+    uint8_t **out_wav,
+    size_t *out_wav_len,
+    uint8_t **out_vtt,
+    size_t *out_vtt_len);
 ztts_status_t ztts_voice_pack_v1(const ztts_voice_t *voice, uint8_t **out_bytes, size_t *out_len);
 void ztts_voice_destroy_v1(ztts_voice_t *voice);
 

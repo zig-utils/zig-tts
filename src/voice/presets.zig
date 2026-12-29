@@ -362,7 +362,23 @@ pub const builtin_presets = [_]PresetEntry{
     },
 };
 
-pub fn loadBuiltin(allocator: std.mem.Allocator, id: []const u8) !?Voice {
+/// Resolve standard OpenAI TTS voice aliases (`alloy`, `echo`, `fable`, `onyx`, `nova`,
+/// `shimmer`, `ash`, `coral`, `sage`) transparently so drop-in OpenAI SDK clients work with zero changes.
+pub fn resolveAlias(id: []const u8) []const u8 {
+    if (std.ascii.eqlIgnoreCase(id, "alloy")) return "hero_female";
+    if (std.ascii.eqlIgnoreCase(id, "echo")) return "hero_male";
+    if (std.ascii.eqlIgnoreCase(id, "fable")) return "narrator";
+    if (std.ascii.eqlIgnoreCase(id, "onyx")) return "commander";
+    if (std.ascii.eqlIgnoreCase(id, "nova")) return "announcer";
+    if (std.ascii.eqlIgnoreCase(id, "shimmer")) return "ethereal_oracle";
+    if (std.ascii.eqlIgnoreCase(id, "ash")) return "elder_sage";
+    if (std.ascii.eqlIgnoreCase(id, "coral")) return "merchant";
+    if (std.ascii.eqlIgnoreCase(id, "sage")) return "scholar";
+    return id;
+}
+
+pub fn loadBuiltin(allocator: std.mem.Allocator, raw_id: []const u8) !?Voice {
+    const id = resolveAlias(raw_id);
     for (builtin_presets) |p| {
         if (std.mem.eql(u8, p.id, id)) {
             var v = try pack.parseVoiceJson(allocator, p.json);

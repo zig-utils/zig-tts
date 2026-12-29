@@ -58,4 +58,43 @@ describe('zig-tts Bun FFI', () => {
     using audio = engine.synthesize(reloaded, 'Well met under the canopy!')
     expect(audio.samples().length).toBeGreaterThan(4000)
   })
+
+  it('resolves OpenAI voice aliases, phonemizes EN/DE/FR, clones from WAV bytes, and renders stereo dialogue', () => {
+    using engine = TtsEngine.create()
+    // OpenAI voice name compatibility
+    using alloy = engine.loadPreset('alloy')
+    using onyx = engine.loadPreset('onyx')
+    using shimmer = engine.loadPreset('shimmer')
+    using refAudio = engine.synthesize(onyx, 'We march at dawn, Governor! Hold the eastern ridge and defend the harbor.')
+    const refWav = refAudio.encode('wav')
+
+    // Zero-shot + few-shot clone directly from WAV bytes
+    using cloned = engine.cloneFromAudioBytes('cloned_onyx', refWav, 10)
+    using clonedAud = engine.synthesize(cloned, 'Orders received!')
+    expect(clonedAud.samples().length).toBeGreaterThan(3000)
+
+    // Multilingual G2P phonemization
+    const ipaEn = engine.phonemize("We've won $100!", 'en')
+    const ipaDe = engine.phonemize('Guten Tag, Siedler!', 'de')
+    const ipaFr = engine.phonemize('Bonjour le monde!', 'fr')
+    expect(ipaEn.length).toBeGreaterThan(4)
+    expect(ipaDe.length).toBeGreaterThan(4)
+    expect(ipaFr.length).toBeGreaterThan(4)
+
+    // Stereo multi-speaker dialogue + synchronized WebVTT
+    const { wav, vtt } = engine.renderDialogue({
+      sample_rate: 24000,
+      stereo: true,
+      turns: [
+        { voice: 'settlers.jupiter', speaker: 'Jupiter', text: 'Rome endures!', pan: -0.45, pause_after_ms: 150 },
+        { voice: 'settlers.horus', speaker: 'Horus', text: 'By the golden sun!', pan: 0.45, pause_after_ms: 0 },
+      ],
+    })
+    expect(new TextDecoder().decode(wav.slice(0, 4))).toBe('RIFF')
+    expect(vtt).toContain('WEBVTT')
+    expect(vtt).toContain('<v Jupiter>')
+    expect(vtt).toContain('<v Horus>')
+    void alloy
+    void shimmer
+  })
 })

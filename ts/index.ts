@@ -53,6 +53,9 @@ const symbols = {
   ztts_voice_load_bytes_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_blend_v1: { args: [FFIType.ptr, FFIType.cstring, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_clone_pcm_v1: { args: [FFIType.ptr, FFIType.cstring, FFIType.ptr, FFIType.u64, FFIType.u32, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
+  ztts_voice_clone_bytes_v1: { args: [FFIType.ptr, FFIType.cstring, FFIType.ptr, FFIType.u64, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
+  ztts_phonemize_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.cstring, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+  ztts_render_dialogue_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_pack_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_destroy_v1: { args: [FFIType.ptr], returns: FFIType.void },
   ztts_synthesize_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
@@ -132,6 +135,28 @@ export interface StreamChunk {
   totalClauses: number
 }
 
+export interface DialogueTurn {
+  voice: string
+  speaker?: string
+  text: string
+  style?: string
+  locale?: 'en' | 'de' | 'fr'
+  pan?: number
+  gain?: number
+  pause_after_ms?: number
+}
+
+export interface DialogueScript {
+  sample_rate?: number
+  stereo?: boolean
+  turns: DialogueTurn[]
+}
+
+export interface DialogueOutput {
+  wav: Uint8Array
+  vtt: string
+}
+
 export class TtsError extends Error {
   constructor(public readonly status: number, detail?: string) {
     super(`zig-tts failed (status ${status})${detail ? `: ${detail}` : ''}`)
@@ -187,6 +212,8 @@ function encodeSynthOptions(opts?: SynthOptions): { buf: ArrayBuffer, keep: Uint
 
 const outPtr = new BigUint64Array(1)
 const outLen = new BigUint64Array(1)
+const outPtr2 = new BigUint64Array(1)
+const outLen2 = new BigUint64Array(1)
 
 export class Voice {
   #handle: number | bigint
@@ -334,6 +361,43 @@ export class TtsEngine {
     const rc = lib.symbols.ztts_voice_clone_pcm_v1(this.#handle, Buffer.from(`${name}\0`), ptr(pcm), pcm.length, sampleRate, refineSteps, ptr(outPtr))
     if (rc !== 0) throw new TtsError(rc, lastError())
     return new Voice(outPtr[0]!)
+  }
+  cloneFromAudioBytes(name: string, audioBytes: Uint8Array, refineSteps = 15): Voice {
+    const rc = lib.symbols.ztts_voice_clone_bytes_v1(this.#handle, Buffer.from(`${name}\0`), ptr(audioBytes), audioBytes.length, refineSteps, ptr(outPtr))
+    if (rc !== 0) throw new TtsError(rc, lastError())
+    return new Voice(outPtr[0]!)
+  }
+  phonemize(text: string, locale: 'en' | 'de' | 'fr' = 'en'): string {
+    const bytes = new TextEncoder().encode(text)
+    const rc = lib.symbols.ztts_phonemize_v1(this.#handle, ptr(bytes), bytes.length, Buffer.from(`${locale}\0`), ptr(outPtr), ptr(outLen))
+    if (rc !== 0) throw new TtsError(rc, lastError())
+    const p = Number(outPtr[0]!)
+    const len = Number(outLen[0]!)
+    const str = len > 0 ? new TextDecoder().decode(new Uint8Array(toArrayBuffer(p, 0, len))) : ''
+    lib.symbols.ztts_bytes_free_v1(p, len)
+    return str
+  }
+  renderDialogue(script: DialogueScript): DialogueOutput {
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(script))
+    const rc = lib.symbols.ztts_render_dialogue_v1(
+      this.#handle,
+      ptr(jsonBytes),
+      jsonBytes.length,
+      ptr(outPtr),
+      ptr(outLen),
+      ptr(outPtr2),
+      ptr(outLen2),
+    )
+    if (rc !== 0) throw new TtsError(rc, lastError())
+    const wavPtr = Number(outPtr[0]!)
+    const wavLen = Number(outLen[0]!)
+    const vttPtr = Number(outPtr2[0]!)
+    const vttLen = Number(outLen2[0]!)
+    const wav = new Uint8Array(toArrayBuffer(wavPtr, 0, wavLen)).slice()
+    const vtt = vttLen > 0 ? new TextDecoder().decode(new Uint8Array(toArrayBuffer(vttPtr, 0, vttLen))) : ''
+    lib.symbols.ztts_bytes_free_v1(wavPtr, wavLen)
+    if (vttPtr && vttLen > 0) lib.symbols.ztts_bytes_free_v1(vttPtr, vttLen)
+    return { wav, vtt }
   }
   synthesize(voice: Voice, text: string, opts?: SynthOptions): SynthesizedAudio {
     const bytes = new TextEncoder().encode(text)
