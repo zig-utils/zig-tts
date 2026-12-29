@@ -10,16 +10,17 @@ Built with Zig `0.17.1` and exclusively `zig-utils` internal dependencies — ze
   - **Kokoro-82M** (StyleTTS2 + ALBERT + BiLSTM/AdaIN + iSTFTNet, 24 kHz studio quality) with continuous 256-dim voice style vectors.
   - **VITS / Piper** (relative-attention Transformer + WaveNet normalizing flow + HiFi-GAN) for multilingual English, German, and French (`en`/`de`/`fr`).
   - **Built-In Zero-Download Formant & Glottal Synthesizer** (Klatt 5-formant cascade/parallel vocal tract + Liljencrants-Fant glottal source) working out of the box with zero downloads.
-- **100% Pure-Zig G2P**: Locale-aware text normalization (`en`/`de`/`fr`), SSML-lite & Misaki `[word](/ipa/)` markup, custom game lexicons, compact `.zlex` binary DAWG dictionaries, and orthographic letter-to-sound rules.
-- **First-Class Voice Creation**: `.voice.json` recipes & `.zvoice` binary packs, SLERP multi-voice blending, semantic PCA trait sculpting, zero-shot & few-shot reference audio voice cloning, and a `zig-audio` mastering FX rack (EQ, de-esser, compressor, tape/tube warmth, spatial/divine reverb, EBU R128 LUFS normalization, brickwall limiter).
-- **Ready-to-Use Voices**: 12 built-in general-purpose voices + dedicated **Settlers III** character cast (Jupiter, Horus, Ch'ih-Yu, Q'nqüra, The Council, Marcus, Imhotep, Master Shen, Lyra, and `en`/`de`/`fr` alerts).
-- **Delivery Surfaces**: `tts` CLI, interactive `tts studio` web designer, OpenAI-compatible `tts serve` (`/v1/audio/speech`), `tts batch` game asset compiler, versioned C99 ABI (`include/zig_tts.h`), and zero-copy Bun FFI (`ts/index.ts`).
+- **100% Pure-Zig G2P**: Locale-aware text normalization (`en`/`de`/`fr` — cardinals up to billions, ordinals, fractions, localized currency, times, years, units, Roman numerals, abbreviations), W3C SSML subset (`<speak>`, `<prosody>`, `<break strength/time>`, `<sub>`, `<say-as>`, `<emphasis>`, `<ipa>`) & Misaki `[word](/ipa/)`, UTF-8 Latin-1 case folding, English morphology, German compounds, custom game lexicons, and `.zlex` binary dictionaries.
+- **First-Class Voice Creation**: Lossless `.voice.json` recipes & SHA-256-verified `.zvoice` binary packs (`META`/`STYL`/`VITS`/`LEXI`), SLERP multi-voice blending, semantic trait sculpting, zero-shot & few-shot `AdamW` reference audio voice cloning, and a `zig-audio` mastering FX rack (EQ, de-esser, compressor, tape/tube warmth, spatial/divine reverb, EBU R128 LUFS normalization, brickwall limiter, Kaiser-sinc resampling).
+- **30 Ready-to-Use Voices**: 18 general-purpose voices (`narrator`, `announcer`, `hero_male`, `hero_female`, `elder_sage`, `youth_scout`, `commander`, `scholar`, `merchant`, `villain_deep`, `ethereal_oracle`, `retro_synth`, `whisper_rogue`, `battle_dwarf`, `royal_herald`, `sci_fi_ai`, `de_narrator`, `fr_narrator`), OpenAI voice aliases (`alloy`, `echo`, `fable`, `onyx`, `nova`, `shimmer`, `ash`, `coral`, `sage`), plus the 12-voice **Settlers III** character cast.
+- **Delivery Surfaces**: `tts` CLI (`speak`, `phonemize`, `voice`, `batch`, `dialogue`, `studio`, `serve`, `models`), interactive `tts studio` web designer, OpenAI-compatible `tts serve` (`/v1/audio/speech`, `/api/voices/:id`, `/api/dialogue?format=vtt|srt`, `/api/metrics`), incremental SHA-256 `tts batch` game compiler (multi-format audio + WebVTT/SRT + 16-bin `lipSync`), versioned C99 ABI (`include/zig_tts.h`), and zero-copy Bun FFI (`ts/index.ts`).
 
 ## Quick Start
 
 ```sh
 zig build -Doptimize=fast
 ./zig-out/bin/tts speak "Salve, Governor! Jupiter watches from Olympus." --voice settlers.marcus -o marcus.wav
+./zig-out/bin/tts dialogue scene.json -o scene.wav --vtt scene.vtt --srt scene.srt
 ./zig-out/bin/tts studio --port 8765
 ./zig-out/bin/tts serve --port 8080
 ```
