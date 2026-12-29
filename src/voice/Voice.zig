@@ -226,6 +226,14 @@ pub const Voice = struct {
         return self.style_vector[row * style_dim .. (row + 1) * style_dim];
     }
 
+    /// Return true if this voice defines a named delivery style (case-insensitive).
+    pub fn hasStyle(self: *const Voice, style_name: []const u8) bool {
+        for (self.styles) |st| {
+            if (std.ascii.eqlIgnoreCase(st.name, style_name)) return true;
+        }
+        return false;
+    }
+
     /// Resolve effective prosody with an optional named delivery style (`"commanding"`, `"urgent"`, ...).
     pub fn effectiveProsody(self: *const Voice, style_name: ?[]const u8) struct { prosody: Prosody, expressiveness: f32, reverb_wet: f32 } {
         var p = self.prosody;

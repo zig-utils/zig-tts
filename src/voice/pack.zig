@@ -62,8 +62,8 @@ pub fn parseVoiceJson(allocator: std.mem.Allocator, json_bytes: []const u8) !Voi
                     for (bv.array.items) |item| {
                         if (item != .object) continue;
                         const vid = getStr(item.object, "voice") orelse continue;
-                        const w = getFloat(item.object, "weight") orelse 1.0;
-                        const pw = getFloat(item.object, "prosody_weight") orelse -1.0;
+                        const w = std.math.clamp(getFloat(item.object, "weight") orelse 1.0, 0.0, 100.0);
+                        const pw = std.math.clamp(getFloat(item.object, "prosody_weight") orelse -1.0, -1.0, 100.0);
                         try list.append(allocator, .{
                             .voice_id = try allocator.dupe(u8, vid),
                             .weight = w,
@@ -188,10 +188,10 @@ pub fn parseVoiceJson(allocator: std.mem.Allocator, json_bytes: []const u8) !Voi
                 const so = kv.value_ptr.object;
                 try list.append(allocator, .{
                     .name = try allocator.dupe(u8, kv.key_ptr.*),
-                    .speaking_rate = getFloat(so, "speaking_rate"),
-                    .pitch_semitones = getFloat(so, "pitch_semitones"),
-                    .expressiveness = getFloat(so, "expressiveness"),
-                    .reverb_wet = getFloat(so, "reverb_wet"),
+                    .speaking_rate = if (getFloat(so, "speaking_rate")) |x| std.math.clamp(x, 0.4, 2.5) else null,
+                    .pitch_semitones = if (getFloat(so, "pitch_semitones")) |x| std.math.clamp(x, -12.0, 12.0) else null,
+                    .expressiveness = if (getFloat(so, "expressiveness")) |x| std.math.clamp(x, 0.0, 2.5) else null,
+                    .reverb_wet = if (getFloat(so, "reverb_wet")) |x| std.math.clamp(x, 0.0, 1.0) else null,
                 });
             }
             v.styles = try list.toOwnedSlice(allocator);
@@ -496,11 +496,12 @@ fn getInt(obj: std.json.ObjectMap, key: []const u8) ?i64 {
 }
 fn getFloat(obj: std.json.ObjectMap, key: []const u8) ?f32 {
     const v = obj.get(key) orelse return null;
-    return switch (v) {
+    const raw: f32 = switch (v) {
         .float => |f| @floatCast(f),
         .integer => |n| @floatFromInt(n),
-        else => null,
+        else => return null,
     };
+    return if (std.math.isFinite(raw)) raw else null;
 }
 
 fn appendJsonStr(buf: *std.ArrayList(u8), allocator: std.mem.Allocator, s: []const u8) !void {
