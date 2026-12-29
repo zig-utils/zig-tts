@@ -172,9 +172,9 @@ pub fn synthesizeSegments(
                 phones.items[phones.items.len - 1].dur_samples = @intFromFloat(@as(f32, @floatFromInt(phones.items[phones.items.len - 1].dur_samples)) * 1.38);
                 continue;
             }
-            // Coalesce IPA affricates (`tʃ` -> `ʧ`, `dʒ` -> `ʤ`) for crisp single-release articulation
-            if (ci + 1 < cps.items.len and ((cp == 't' and cps.items[ci + 1] == 'ʃ') or (cp == 'd' and cps.items[ci + 1] == 'ʒ'))) {
-                const aff_cp: u21 = if (cp == 't') 'ʧ' else 'ʤ';
+            // Coalesce IPA affricates (`tʃ` -> `ʧ`, `dʒ` -> `ʤ`, `ts` -> `ʦ`) for crisp single-release articulation
+            if (ci + 1 < cps.items.len and ((cp == 't' and cps.items[ci + 1] == 'ʃ') or (cp == 'd' and cps.items[ci + 1] == 'ʒ') or (cp == 't' and cps.items[ci + 1] == 's'))) {
+                const aff_cp: u21 = if (cp == 'd') 'ʤ' else if (cps.items[ci + 1] == 's') 'ʦ' else 'ʧ';
                 if (phonemes.targetForCodepoint(aff_cp)) |tgt| {
                     const dur_samp: usize = @max(64, @as(usize, @intFromFloat(tgt.dur_ms / speed * sr_f / 1000.0)));
                     try phones.append(allocator, .{ .target = tgt, .stressed = next_stressed, .dur_samples = dur_samp });
@@ -368,8 +368,9 @@ pub fn synthesizeSegments(
                 const asp_in = src.nextNoise() * ah * 0.26;
                 var voiced = g_in * av + asp_in;
                 for (0..5) |k| voiced = cascade[k].process(voiced);
+                // Keep anti-resonator delay line continuously updated to prevent clicks on nasal onset
+                const notched = nasal_zero.process(voiced);
                 if (p.nasalized) {
-                    const notched = nasal_zero.process(voiced);
                     voiced = voiced * 0.35 + notched * 0.65;
                 }
 
@@ -390,11 +391,12 @@ pub fn synthesizeSegments(
             prev_tgt = eff_end_tgt;
         }
 
-        // Smooth 5ms fade-in/out on clause edges to guarantee zero clicks
+        // Smooth 5ms raised-cosine (Hann) fade-in/out on clause edges to guarantee zero clicks
         const clause_len = out.items.len - start_len;
         const fade = @min(clause_len / 2, 120);
         for (0..fade) |k| {
-            const w = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(@max(fade, 1)));
+            const u = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(@max(fade, 1)));
+            const w = 0.5 * (1.0 - @cos(math.pi * u));
             out.items[start_len + k] *= w;
             out.items[out.items.len - 1 - k] *= w;
         }
@@ -402,6 +404,14 @@ pub fn synthesizeSegments(
         if (seg.pause_after_ms > 0) {
             const n = @as(usize, @intFromFloat(@as(f32, @floatFromInt(seg.pause_after_ms)) * sr_f / 1000.0));
             try out.appendNTimes(allocator, 0.0, n);
+            // Reset filter memories across silence boundaries to avoid residual ringing bleed
+            for (&cascade) |*r| {
+                r.y1 = 0.0;
+                r.y2 = 0.0;
+            }
+            nasal_zero.x1 = 0.0;
+            nasal_zero.x2 = 0.0;
+            prev_rad = 0.0;
         }
     }
 
@@ -423,4 +433,10 @@ test "FormantSynth produces bounded non-silent audio with zero downloads" {
         peak = @max(peak, @abs(s));
     }
     try std.testing.expect(peak > 0.02 and peak <= 1.0);
+
+    // Verify German diphthong `ɔʏ` and French `ɥ` targets synthesize cleanly
+    try std.testing.expect(phonemes.targetForCodepoint('ʏ') != null);
+    try std.testing.expect(phonemes.targetForCodepoint('ɥ') != null);
+    try std.testing.expect(phonemes.targetForCodepoint('ʦ') != null);
+    try std.testing.expect(phonemes.targetForCodepoint('ʔ') != null);
 }

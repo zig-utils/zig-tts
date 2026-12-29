@@ -45,6 +45,8 @@ pub fn targetForCodepoint(cp: u21) ?PhonemeTarget {
         'ə', 'ᵊ' => .{ .f = .{ 500, 1450, 2480, 3500, 4500 }, .b = .{ 70, 100, 140, 220, 260 }, .av = 0.92, .af = 0, .ah = 0.02, .fric_hz = 3000, .fric_bw = 800, .dur_ms = 62, .is_vowel = true },
         'ɜ', 'ɚ' => .{ .f = .{ 490, 1350, 1700, 3400, 4400 }, .b = .{ 70, 100, 130, 220, 260 }, .av = 1.0, .af = 0, .ah = 0.02, .fric_hz = 3000, .fric_bw = 800, .dur_ms = 95, .is_vowel = true },
         'y' => .{ .f = .{ 290, 1850, 2250, 3400, 4400 }, .b = .{ 55, 90, 130, 220, 260 }, .av = 1.0, .af = 0, .ah = 0.02, .fric_hz = 3000, .fric_bw = 800, .dur_ms = 90, .is_vowel = true },
+        'ʏ' => .{ .f = .{ 350, 1680, 2200, 3400, 4400 }, .b = .{ 60, 95, 135, 220, 260 }, .av = 1.0, .af = 0, .ah = 0.02, .fric_hz = 3000, .fric_bw = 800, .dur_ms = 75, .is_vowel = true },
+        'ɨ' => .{ .f = .{ 330, 1500, 2400, 3450, 4450 }, .b = .{ 60, 95, 140, 220, 260 }, .av = 1.0, .af = 0, .ah = 0.02, .fric_hz = 3000, .fric_bw = 800, .dur_ms = 78, .is_vowel = true },
         'ø', 'œ' => .{ .f = .{ 440, 1520, 2300, 3400, 4400 }, .b = .{ 65, 95, 135, 220, 260 }, .av = 1.0, .af = 0, .ah = 0.02, .fric_hz = 3000, .fric_bw = 800, .dur_ms = 90, .is_vowel = true },
 
         // Nasals
@@ -54,8 +56,10 @@ pub fn targetForCodepoint(cp: u21) ?PhonemeTarget {
 
         // Liquids & Glides
         'l' => .{ .f = .{ 360, 1050, 2550, 3500, 4500 }, .b = .{ 65, 110, 160, 220, 260 }, .av = 0.85, .af = 0, .ah = 0, .fric_hz = 2500, .fric_bw = 800, .dur_ms = 68 },
+        'ɫ' => .{ .f = .{ 410, 860, 2500, 3450, 4450 }, .b = .{ 70, 115, 165, 220, 260 }, .av = 0.85, .af = 0, .ah = 0, .fric_hz = 2300, .fric_bw = 800, .dur_ms = 72 },
         'ɹ', 'r', 'ɾ', 'ʁ' => .{ .f = .{ 380, 1300, 1680, 3300, 4300 }, .b = .{ 70, 110, 140, 220, 260 }, .av = 0.85, .af = 0.05, .ah = 0, .fric_hz = 1800, .fric_bw = 700, .dur_ms = 65 },
         'w' => .{ .f = .{ 300, 680, 2250, 3300, 4300 }, .b = .{ 60, 90, 150, 220, 260 }, .av = 0.88, .af = 0, .ah = 0, .fric_hz = 1600, .fric_bw = 700, .dur_ms = 65 },
+        'ɥ' => .{ .f = .{ 290, 1750, 2200, 3400, 4400 }, .b = .{ 60, 95, 150, 220, 260 }, .av = 0.88, .af = 0, .ah = 0, .fric_hz = 2600, .fric_bw = 800, .dur_ms = 60 },
         'j' => .{ .f = .{ 280, 2200, 2950, 3550, 4550 }, .b = .{ 60, 95, 150, 220, 260 }, .av = 0.88, .af = 0, .ah = 0, .fric_hz = 3200, .fric_bw = 800, .dur_ms = 62 },
 
         // Voiceless Fricatives
@@ -81,12 +85,15 @@ pub fn targetForCodepoint(cp: u21) ?PhonemeTarget {
         'ɡ', 'g' => .{ .f = .{ 250, 1850, 2300, 3400, 4400 }, .b = .{ 90, 140, 210, 270, 310 }, .av = 0.45, .af = 0.40, .ah = 0.05, .fric_hz = 2200, .fric_bw = 1100, .dur_ms = 62, .is_stop = true },
         'ʧ' => .{ .f = .{ 300, 1800, 2550, 3500, 4500 }, .b = .{ 110, 160, 230, 290, 330 }, .av = 0.0, .af = 0.85, .ah = 0.15, .fric_hz = 3200, .fric_bw = 1300, .dur_ms = 92, .is_stop = true },
         'ʤ' => .{ .f = .{ 280, 1800, 2550, 3500, 4500 }, .b = .{ 100, 150, 220, 280, 320 }, .av = 0.48, .af = 0.65, .ah = 0.05, .fric_hz = 3000, .fric_bw = 1300, .dur_ms = 86, .is_stop = true },
+        'ʦ' => .{ .f = .{ 310, 1600, 2600, 3550, 4550 }, .b = .{ 110, 165, 240, 295, 340 }, .av = 0.0, .af = 0.88, .ah = 0.10, .fric_hz = 5600, .fric_bw = 1700, .dur_ms = 88, .is_stop = true },
+        'ʣ' => .{ .f = .{ 280, 1580, 2580, 3550, 4550 }, .b = .{ 100, 155, 225, 285, 325 }, .av = 0.50, .af = 0.62, .ah = 0.04, .fric_hz = 5200, .fric_bw = 1700, .dur_ms = 82, .is_stop = true },
+        'ʔ' => .{ .f = silence_target.f, .b = silence_target.b, .av = 0.0, .af = 0.0, .ah = 0.05, .fric_hz = 2000, .fric_bw = 1000, .dur_ms = 34, .is_stop = true },
 
         // Punctuation / word boundaries
         ' ' => .{ .f = silence_target.f, .b = silence_target.b, .av = 0, .af = 0, .ah = 0, .fric_hz = 3000, .fric_bw = 1000, .dur_ms = 32 },
         ',' => .{ .f = silence_target.f, .b = silence_target.b, .av = 0, .af = 0, .ah = 0, .fric_hz = 3000, .fric_bw = 1000, .dur_ms = 140 },
-        ';', ':' => .{ .f = silence_target.f, .b = silence_target.b, .av = 0, .af = 0, .ah = 0, .fric_hz = 3000, .fric_bw = 1000, .dur_ms = 180 },
-        '.', '!', '?' => .{ .f = silence_target.f, .b = silence_target.b, .av = 0, .af = 0, .ah = 0, .fric_hz = 3000, .fric_bw = 1000, .dur_ms = 240 },
+        ';', ':', '—' => .{ .f = silence_target.f, .b = silence_target.b, .av = 0, .af = 0, .ah = 0, .fric_hz = 3000, .fric_bw = 1000, .dur_ms = 180 },
+        '.', '!', '?', '…' => .{ .f = silence_target.f, .b = silence_target.b, .av = 0, .af = 0, .ah = 0, .fric_hz = 3000, .fric_bw = 1000, .dur_ms = 240 },
         else => null,
     };
 }

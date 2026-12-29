@@ -18,6 +18,7 @@ pub const GlottalSource = struct {
     cycle_f0: f32 = 120.0,
     cycle_amp: f32 = 1.0,
     tilt_state: f32 = 0.0,
+    initialized: bool = false,
     prng: std.Random.DefaultPrng,
 
     pub fn init(sample_rate: u32, seed: u64) GlottalSource {
@@ -34,6 +35,10 @@ pub const GlottalSource = struct {
     /// Generate one sample of glottal derivative + modulated aspiration noise.
     pub fn nextSample(self: *GlottalSource, params: GlottalParams) f32 {
         if (params.f0_hz < 30.0) return 0.0;
+        if (!self.initialized) {
+            self.cycle_f0 = math.clamp(params.f0_hz, 45.0, 600.0);
+            self.initialized = true;
+        }
         const step = self.cycle_f0 / self.sample_rate;
         self.phase += step;
         if (self.phase >= 1.0) {
@@ -84,4 +89,9 @@ test "GlottalSource generates bounded periodic excitation" {
         energy += @as(f64, s) * @as(f64, s);
     }
     try std.testing.expect(energy > 1.0);
+
+    // First cycle must adopt requested F0 immediately rather than defaulting to 120 Hz
+    var hi = GlottalSource.init(24000, 7);
+    _ = hi.nextSample(.{ .f0_hz = 260.0 });
+    try std.testing.expectApproxEqAbs(@as(f32, 260.0), hi.cycle_f0, 1e-3);
 }
