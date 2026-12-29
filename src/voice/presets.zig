@@ -155,6 +155,72 @@ pub const builtin_presets = [_]PresetEntry{
         \\ "fx":{"eq":[{"type":"high_pass","freq_hz":280,"q":0.7},{"type":"low_pass","freq_hz":4800,"q":0.7}],"saturation":{"mode":"tape","drive":0.15},"loudness_lufs":-16.0}}
         ,
     },
+    .{
+        .id = "whisper_rogue",
+        .pack_name = "default",
+        .json =
+        \\{"id":"whisper_rogue","name":"Whisper Rogue","description":"Hushed, breathy stealth scout & assassin","locale":"en","engine":"auto",
+        \\ "identity":{"blend":[{"voice":"am_echo","weight":0.60},{"voice":"bf_alice","weight":0.40}],"traits":{"age":-0.15,"depth":-0.10,"warmth":0.15,"rasp":0.25,"breathiness":0.65,"expressiveness":0.90}},
+        \\ "prosody":{"speaking_rate":0.92,"pitch_semitones":-1.0,"formant_shift":1.01},
+        \\ "formant":{"base_f0_hz":132,"open_quotient":0.76},
+        \\ "fx":{"eq":[{"type":"high_pass","freq_hz":180,"q":0.7},{"type":"high_shelf","freq_hz":5500,"gain_db":3.5,"q":0.7}],"reverb":{"preset":"small_room","wet":0.06},"loudness_lufs":-18.0}}
+        ,
+    },
+    .{
+        .id = "battle_dwarf",
+        .pack_name = "default",
+        .json =
+        \\{"id":"battle_dwarf","name":"Battle Dwarf","description":"Gravelly, booming mountain blacksmith & warrior","locale":"en","engine":"auto",
+        \\ "identity":{"blend":[{"voice":"am_onyx","weight":0.55},{"voice":"bm_lewis","weight":0.45}],"traits":{"age":0.55,"depth":0.75,"warmth":0.20,"rasp":0.45,"expressiveness":1.35}},
+        \\ "prosody":{"speaking_rate":0.93,"pitch_semitones":-3.0,"formant_shift":0.88},
+        \\ "formant":{"base_f0_hz":88,"open_quotient":0.46},
+        \\ "fx":{"eq":[{"type":"low_shelf","freq_hz":135,"gain_db":4.0,"q":0.7},{"type":"peak","freq_hz":2400,"gain_db":2.5,"q":1.2}],"saturation":{"mode":"tube","drive":0.28},"reverb":{"preset":"medium_room","wet":0.16},"loudness_lufs":-15.5}}
+        ,
+    },
+    .{
+        .id = "royal_herald",
+        .pack_name = "default",
+        .json =
+        \\{"id":"royal_herald","name":"Royal Herald","description":"Crisp, theatrical court herald & tournament caller","locale":"en","engine":"auto",
+        \\ "identity":{"blend":[{"voice":"bm_george","weight":0.55},{"voice":"am_michael","weight":0.45}],"traits":{"age":0.05,"depth":0.25,"warmth":0.30,"expressiveness":1.40}},
+        \\ "prosody":{"speaking_rate":1.00,"pitch_semitones":0.5,"formant_shift":1.00},
+        \\ "formant":{"base_f0_hz":134,"open_quotient":0.53},
+        \\ "fx":{"eq":[{"type":"peak","freq_hz":3000,"gain_db":3.0,"q":1.2}],"compressor":{"threshold_db":-18,"ratio":3.5},"reverb":{"preset":"large_hall","wet":0.18,"predelay_ms":20},"loudness_lufs":-15.0}}
+        ,
+    },
+    .{
+        .id = "sci_fi_ai",
+        .pack_name = "default",
+        .json =
+        \\{"id":"sci_fi_ai","name":"Starship AI","description":"Calm, precise, slightly resonant ship computer","locale":"en","engine":"auto",
+        \\ "identity":{"blend":[{"voice":"af_nova","weight":0.60},{"voice":"bf_isabella","weight":0.40}],"traits":{"age":0.0,"depth":-0.15,"warmth":-0.10,"expressiveness":0.65}},
+        \\ "prosody":{"speaking_rate":1.02,"pitch_semitones":0.0,"formant_shift":1.03},
+        \\ "formant":{"base_f0_hz":210,"open_quotient":0.58},
+        \\ "fx":{"eq":[{"type":"high_pass","freq_hz":200,"q":0.7},{"type":"peak","freq_hz":4200,"gain_db":2.5,"q":1.4}],"reverb":{"preset":"plate","wet":0.14,"predelay_ms":12},"loudness_lufs":-16.0}}
+        ,
+    },
+    .{
+        .id = "de_narrator",
+        .pack_name = "default",
+        .json =
+        \\{"id":"de_narrator","name":"Erzähler (DE)","description":"Warmer, ruhiger deutscher Chronist","locale":"de","engine":"vits","vits_model":"piper-de-thorsten",
+        \\ "identity":{"traits":{"age":0.25,"depth":0.30,"warmth":0.45,"expressiveness":1.15}},
+        \\ "prosody":{"speaking_rate":0.95,"pitch_semitones":-1.0,"formant_shift":0.97},
+        \\ "formant":{"base_f0_hz":114,"open_quotient":0.56},
+        \\ "fx":{"eq":[{"type":"low_shelf","freq_hz":150,"gain_db":2.0,"q":0.7}],"reverb":{"preset":"small_room","wet":0.08},"loudness_lufs":-16.0}}
+        ,
+    },
+    .{
+        .id = "fr_narrator",
+        .pack_name = "default",
+        .json =
+        \\{"id":"fr_narrator","name":"Narrateur (FR)","description":"Conteur français chaleureux et posé","locale":"fr","engine":"vits","vits_model":"piper-fr-siwis",
+        \\ "identity":{"blend":[{"voice":"ff_siwis","weight":1.0}],"traits":{"age":0.15,"warmth":0.40,"expressiveness":1.15}},
+        \\ "prosody":{"speaking_rate":0.96,"pitch_semitones":0.0,"formant_shift":1.00},
+        \\ "formant":{"base_f0_hz":198,"open_quotient":0.60},
+        \\ "fx":{"eq":[{"type":"low_shelf","freq_hz":180,"gain_db":1.5,"q":0.7}],"reverb":{"preset":"small_room","wet":0.08},"loudness_lufs":-16.0}}
+        ,
+    },
 
     // ── Settlers III Character Cast (5 Deities + 4 Heralds + 3 Localized Alerts) ────────────
     .{
@@ -333,9 +399,9 @@ pub fn loadBuiltin(allocator: std.mem.Allocator, id: []const u8) !?Voice {
     return null;
 }
 
-test "all 24 built-in presets (12 default + 12 Settlers III) parse cleanly" {
+test "all 30 built-in presets (18 default + 12 Settlers III) parse cleanly" {
     const a = std.testing.allocator;
-    try std.testing.expectEqual(@as(usize, 24), builtin_presets.len);
+    try std.testing.expectEqual(@as(usize, 30), builtin_presets.len);
     for (builtin_presets) |p| {
         var v = (try loadBuiltin(a, p.id)) orelse return error.TestUnexpectedResult;
         defer v.deinit(a);

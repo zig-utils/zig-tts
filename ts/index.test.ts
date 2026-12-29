@@ -6,11 +6,13 @@ const pkgVersion = (JSON.parse(readFileSync(new URL('../package.json', import.me
 const [major = 0, minor = 0, patch = 0] = pkgVersion.split('.').map(Number)
 
 describe('zig-tts Bun FFI', () => {
-  it('reports matching version and enumerates 24 built-in presets', () => {
+  it('reports matching version and enumerates 30 built-in presets', () => {
     expect(version()).toBe(major * 10_000 + minor * 100 + patch)
     const presets = listPresets()
-    expect(presets.length).toBe(24)
+    expect(presets.length).toBe(30)
     expect(presets).toContain('settlers.jupiter')
+    expect(presets).toContain('de_narrator')
+    expect(presets).toContain('whisper_rogue')
     expect(presets).toContain('narrator')
   })
 

@@ -46,6 +46,8 @@ pub fn main(init: std.process.Init) !void {
         try cmdVoice(gpa, io, out, args[2..]);
     } else if (std.mem.eql(u8, cmd, "batch")) {
         try cmdBatch(gpa, io, out, args[2..]);
+    } else if (std.mem.eql(u8, cmd, "dialogue") or std.mem.eql(u8, cmd, "scene")) {
+        try cmdDialogue(gpa, io, out, args[2..]);
     } else if (std.mem.eql(u8, cmd, "studio")) {
         try cmdServe(gpa, io, out, args[2..], true, 8765);
     } else if (std.mem.eql(u8, cmd, "serve")) {
@@ -71,7 +73,8 @@ fn printHelp(out: *std.Io.Writer) !void {
         \\  tts voice blend --from id:w... Create a custom SLERP-blended .zvoice pack
         \\  tts voice clone --ref in.wav   Clone a custom .zvoice from a 3-15s WAV recording
         \\  tts voice pack <in.json>       Pack a .voice.json recipe into binary .zvoice
-        \\  tts batch <manifest.json> [--force]    Compile a game voice pack incrementally (SHA-256 cached)
+        \\  tts batch <manifest.json> [--force] [--vtt] Compile a game voice pack incrementally (SHA-256 cached)
+        \\  tts dialogue <script.json> -o scene.wav [--vtt scene.vtt] Render a stereo multi-speaker dialogue scene
         \\  tts studio [--port 8765]               Launch the local Voice Designer Studio web UI
         \\  tts serve  [--port 8080]               Start the OpenAI-compatible HTTP TTS server
         \\  tts models list                        Show neural & built-in model catalog
@@ -393,6 +396,56 @@ fn cmdBatch(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
         summary.total,
         summary.bytes_written,
         manifest.manifest_out,
+    });
+}
+
+fn cmdDialogue(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []const []const u8) !void {
+    if (args.len == 0) return error.MissingManifest;
+    var out_path: []const u8 = "scene.wav";
+    var vtt_path: ?[]const u8 = null;
+    var eng_pref: tts.voice.Voice.EnginePreference = .auto;
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        if ((std.mem.eql(u8, args[i], "-o") or std.mem.eql(u8, args[i], "--output")) and i + 1 < args.len) {
+            i += 1;
+            out_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--vtt") and i + 1 < args.len) {
+            i += 1;
+            vtt_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--engine") and i + 1 < args.len) {
+            i += 1;
+            eng_pref = tts.voice.Voice.EnginePreference.parse(args[i]);
+        }
+    }
+    const raw = try readFileAll(gpa, io, args[0]);
+    defer gpa.free(raw);
+    var script = try tts.batch.Dialogue.parseScriptJson(gpa, raw);
+    defer script.deinit(gpa);
+
+    var engine = try tts.TtsEngine.init(gpa, .{});
+    defer engine.deinit();
+
+    var rendered = try tts.batch.Dialogue.renderDialogue(gpa, &engine, &script, eng_pref);
+    defer rendered.deinit(gpa);
+
+    const wav = try rendered.encodeWav(gpa);
+    defer gpa.free(wav);
+    try writeFileAll(io, out_path, wav);
+
+    if (vtt_path) |vp| {
+        const vtt = try rendered.renderWebVtt(gpa);
+        defer gpa.free(vtt);
+        try writeFileAll(io, vp, vtt);
+    }
+
+    const frames = rendered.samples.len / @max(@as(usize, rendered.channels), 1);
+    const dur_s = @as(f64, @floatFromInt(frames)) / @as(f64, @floatFromInt(rendered.sample_rate));
+    try out.print("rendered dialogue ({d} turns, {d}ch, {d:.2}s, {d} bytes) -> {s}\n", .{
+        rendered.timings.len,
+        rendered.channels,
+        dur_s,
+        wav.len,
+        out_path,
     });
 }
 

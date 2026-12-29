@@ -93,6 +93,23 @@ pub fn phonemize(
                         .emphasis = span.emphasis,
                     });
                 },
+                .spell_out => {
+                    const ipa = try spellOutToIpa(allocator, span.content);
+                    if (ipa.len > 0) {
+                        if (full_ipa.items.len > 0) try full_ipa.append(allocator, ' ');
+                        try full_ipa.appendSlice(allocator, ipa);
+                        try segments.append(allocator, .{
+                            .ipa = ipa,
+                            .intonation = if (is_last_span) clause.intonation else .continuation,
+                            .pause_after_ms = if (is_last_span) clause.pause_after_ms else 0,
+                            .rate_scale = span.rate_scale * 0.92,
+                            .pitch_semitones = span.pitch_semitones,
+                            .emphasis = span.emphasis,
+                        });
+                    } else {
+                        allocator.free(ipa);
+                    }
+                },
                 .text => {
                     const ipa = try textSpanToIpa(allocator, span.content, opts);
                     if (ipa.len > 0) {
@@ -118,6 +135,57 @@ pub fn phonemize(
         .segments = try segments.toOwnedSlice(allocator),
         .full_ipa = try full_ipa.toOwnedSlice(allocator),
     };
+}
+
+fn spellOutToIpa(allocator: std.mem.Allocator, content: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    for (content) |c| {
+        const sym: ?[]const u8 = switch (std.ascii.toLower(c)) {
+            'a' => "eɪ",
+            'b' => "biː",
+            'c' => "siː",
+            'd' => "diː",
+            'e' => "iː",
+            'f' => "ɛf",
+            'g' => "dʒiː",
+            'h' => "eɪtʃ",
+            'i' => "aɪ",
+            'j' => "dʒeɪ",
+            'k' => "keɪ",
+            'l' => "ɛl",
+            'm' => "ɛm",
+            'n' => "ɛn",
+            'o' => "oʊ",
+            'p' => "piː",
+            'q' => "kjuː",
+            'r' => "ɑːɹ",
+            's' => "ɛs",
+            't' => "tiː",
+            'u' => "juː",
+            'v' => "viː",
+            'w' => "ˈdʌbəljuː",
+            'x' => "ɛks",
+            'y' => "waɪ",
+            'z' => "ziː",
+            '0' => "ˈzɪɹoʊ",
+            '1' => "wʌn",
+            '2' => "tuː",
+            '3' => "θɹiː",
+            '4' => "fɔːɹ",
+            '5' => "faɪv",
+            '6' => "sɪks",
+            '7' => "ˈsɛvən",
+            '8' => "eɪt",
+            '9' => "naɪn",
+            else => null,
+        };
+        if (sym) |s| {
+            if (out.items.len > 0) try out.append(allocator, ' ');
+            try out.appendSlice(allocator, s);
+        }
+    }
+    return out.toOwnedSlice(allocator);
 }
 
 fn isWordByte(c: u8) bool {

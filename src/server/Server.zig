@@ -146,6 +146,11 @@ fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, re
         return;
     }
 
+    if (req.method == .POST and std.mem.eql(u8, path, "/api/dialogue")) {
+        handleDialogue(state, req, res);
+        return;
+    }
+
     writeError(res, 404, "Not found");
 }
 
@@ -496,6 +501,37 @@ fn handleStudioBlend(state: *AppState, req: *const http.Request, res: *http.Resp
         res.addHeader(hdr) catch {};
     } else |_| {}
     if (std.fmt.allocPrint(res.gpa, "X-TTS-IPA: {s}", .{audio_res.ipa})) |hdr| {
+        res.addHeader(hdr) catch {};
+    } else |_| {}
+    res.status = 200;
+    res.content_type = "audio/wav";
+    res.writeBody(wav) catch {};
+}
+
+fn handleDialogue(state: *AppState, req: *const http.Request, res: *http.Response) void {
+    var script = tts.batch.Dialogue.parseScriptJson(state.allocator, req.body) catch {
+        writeError(res, 400, "Invalid dialogue JSON script (expected { turns: [{ voice, text, pan? }] })");
+        return;
+    };
+    defer script.deinit(state.allocator);
+
+    var rendered = tts.batch.Dialogue.renderDialogue(state.allocator, state.engine, &script, .auto) catch {
+        writeError(res, 500, "Dialogue synthesis failed");
+        return;
+    };
+    defer rendered.deinit(state.allocator);
+
+    const wav = rendered.encodeWav(state.allocator) catch {
+        writeError(res, 500, "WAV encode failed");
+        return;
+    };
+    defer state.allocator.free(wav);
+
+    const frames = rendered.samples.len / @max(@as(usize, rendered.channels), 1);
+    _ = state.synth_total.fetchAdd(1, .monotonic);
+    _ = state.audio_ms_total.fetchAdd(@intCast(@as(u64, frames) * 1000 / @max(rendered.sample_rate, 1)), .monotonic);
+
+    if (std.fmt.allocPrint(res.gpa, "X-TTS-Dialogue-Turns: {d}", .{rendered.timings.len})) |hdr| {
         res.addHeader(hdr) catch {};
     } else |_| {}
     res.status = 200;

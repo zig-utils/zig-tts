@@ -52,6 +52,7 @@ pub const model = struct {
 
 pub const batch = struct {
     pub const Pipeline = @import("batch/Pipeline.zig");
+    pub const Dialogue = @import("batch/Dialogue.zig");
 };
 
 // Top-level convenience aliases
