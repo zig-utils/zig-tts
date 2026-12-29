@@ -18,6 +18,8 @@ pub const DialogueTurn = struct {
     text: []u8,
     style: ?[]u8 = null,
     locale: ?vocab.Locale = null,
+    speed: f32 = 0.0,
+    pitch_semitones: f32 = 0.0,
     pan: f32 = 0.0, // -1.0 (left) .. 0.0 (center) .. +1.0 (right)
     gain: f32 = 1.0,
     pause_after_ms: i32 = 320, // negative values overlap the next speaker slightly!
@@ -61,6 +63,12 @@ pub const DialogueResult = struct {
         }
         a.free(self.timings);
         self.* = undefined;
+    }
+
+    pub fn durationMs(self: *const DialogueResult) u64 {
+        const ch = @max(@as(usize, self.channels), 1);
+        const frames = self.samples.len / ch;
+        return @as(u64, frames) * 1000 / @max(@as(u64, self.sample_rate), 1);
     }
 
     /// Encode rendered mono or stereo dialogue into standard 16-bit PCM WAV via `zig-audio`.
@@ -238,6 +246,17 @@ pub fn parseScriptJson(allocator: std.mem.Allocator, json_bytes: []const u8) !Di
         const style: ?[]u8 = if (o.get("style")) |sv| (if (sv == .string) try allocator.dupe(u8, sv.string) else null) else null;
         errdefer if (style) |s| allocator.free(s);
         const loc: ?vocab.Locale = if (o.get("locale")) |lv| (if (lv == .string) vocab.Locale.parse(lv.string) else null) else null;
+        const speed: f32 = if (o.get("speed")) |sv| switch (sv) {
+            .float => |f| @floatCast(f),
+            .integer => |n| @floatFromInt(n),
+            else => 0.0,
+        } else 0.0;
+        const pitch_v = o.get("pitch_semitones") orelse o.get("pitch");
+        const pitch_st: f32 = if (pitch_v) |pv| switch (pv) {
+            .float => |f| @floatCast(f),
+            .integer => |n| @floatFromInt(n),
+            else => 0.0,
+        } else 0.0;
         const pan: f32 = if (o.get("pan")) |pv| switch (pv) {
             .float => |f| math.clamp(@as(f32, @floatCast(f)), -1.0, 1.0),
             .integer => |n| math.clamp(@as(f32, @floatFromInt(n)), -1.0, 1.0),
@@ -263,6 +282,8 @@ pub fn parseScriptJson(allocator: std.mem.Allocator, json_bytes: []const u8) !Di
             .text = text_copy,
             .style = style,
             .locale = loc,
+            .speed = speed,
+            .pitch_semitones = pitch_st,
             .pan = pan,
             .gain = gain,
             .pause_after_ms = pause_ms,
@@ -328,6 +349,8 @@ pub fn renderDialogueWithIo(
             .engine = engine_override,
             .locale = turn.locale,
             .style = turn.style,
+            .speed = turn.speed,
+            .pitch_semitones = turn.pitch_semitones,
             .sample_rate = sr,
         });
         defer res.deinit(allocator);

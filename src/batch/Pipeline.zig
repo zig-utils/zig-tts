@@ -16,6 +16,9 @@ pub const BatchEntry = struct {
     locale: ?vocab.Locale = null,
     style: ?[]u8 = null,
     text: []u8,
+    speed: f32 = 0.0,
+    pitch_semitones: f32 = 0.0,
+    seed: u64 = 1,
 };
 
 pub const BatchManifest = struct {
@@ -47,6 +50,7 @@ pub const BatchSummary = struct {
     generated: usize = 0,
     cached: usize = 0,
     bytes_written: usize = 0,
+    total_duration_ms: u64 = 0,
 };
 
 pub fn parseManifest(allocator: std.mem.Allocator, json_bytes: []const u8) !BatchManifest {
@@ -108,12 +112,27 @@ pub fn parseManifest(allocator: std.mem.Allocator, json_bytes: []const u8) !Batc
         errdefer allocator.free(voice_copy);
         const text_copy = try allocator.dupe(u8, text_v.string);
         errdefer allocator.free(text_copy);
+        const speed: f32 = if (eo.get("speed")) |sv| switch (sv) {
+            .float => |f| @floatCast(f),
+            .integer => |n| @floatFromInt(n),
+            else => 0.0,
+        } else 0.0;
+        const pitch_v = eo.get("pitch_semitones") orelse eo.get("pitch");
+        const pitch_st: f32 = if (pitch_v) |pv| switch (pv) {
+            .float => |f| @floatCast(f),
+            .integer => |n| @floatFromInt(n),
+            else => 0.0,
+        } else 0.0;
+        const seed: u64 = if (eo.get("seed")) |sv| (if (sv == .integer and sv.integer > 0) @intCast(sv.integer) else 1) else 1;
         try entries.append(allocator, .{
             .id = id_copy,
             .voice = voice_copy,
             .locale = loc,
             .style = style,
             .text = text_copy,
+            .speed = speed,
+            .pitch_semitones = pitch_st,
+            .seed = seed,
         });
     }
 
@@ -131,7 +150,7 @@ pub fn parseManifest(allocator: std.mem.Allocator, json_bytes: []const u8) !Batc
 /// Compute a deterministic SHA-256 hex digest identifying a batch entry's exact synthesis inputs.
 pub fn entryCacheHex(entry: BatchEntry, voice_json: []const u8, sample_rate: u32) [64]u8 {
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
-    hasher.update("zig-tts-batch-v3|");
+    hasher.update("zig-tts-batch-v4|");
     hasher.update(entry.id);
     hasher.update("|");
     hasher.update(entry.voice);
@@ -143,9 +162,12 @@ pub fn entryCacheHex(entry: BatchEntry, voice_json: []const u8, sample_rate: u32
     hasher.update(entry.text);
     hasher.update("|");
     hasher.update(voice_json);
-    var sr_bytes: [4]u8 = undefined;
-    std.mem.writeInt(u32, &sr_bytes, sample_rate, .little);
-    hasher.update(&sr_bytes);
+    var extra: [20]u8 = undefined;
+    std.mem.writeInt(u32, extra[0..4], sample_rate, .little);
+    std.mem.writeInt(u32, extra[4..8], @bitCast(entry.speed), .little);
+    std.mem.writeInt(u32, extra[8..12], @bitCast(entry.pitch_semitones), .little);
+    std.mem.writeInt(u64, extra[12..20], entry.seed, .little);
+    hasher.update(&extra);
     var raw: [32]u8 = undefined;
     hasher.final(&raw);
     return std.fmt.bytesToHex(raw, .lower);
@@ -496,6 +518,9 @@ pub fn runBatchParallel(
                 .engine = self.engine_override,
                 .locale = entry.locale,
                 .style = entry.style,
+                .speed = entry.speed,
+                .pitch_semitones = entry.pitch_semitones,
+                .seed = entry.seed,
                 .sample_rate = self.manifest.sample_rate,
             });
             defer res.deinit(a);
@@ -574,6 +599,7 @@ pub fn runBatchParallel(
         if (r.cached) summary.cached += 1;
         if (r.generated) summary.generated += 1;
         summary.bytes_written += r.bytes_written;
+        summary.total_duration_ms += r.duration_ms;
 
         if (idx > 0) try out_json.appendSlice(allocator, ",\n");
         try out_json.appendSlice(allocator, "    ");
