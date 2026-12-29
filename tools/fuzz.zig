@@ -10,7 +10,7 @@ pub fn main(init: std.process.Init) !void {
 
     var prng = std.Random.DefaultPrng.init(seed);
     const random = prng.random();
-    var buf: [1024]u8 = undefined;
+    var buf: [1024]u8 align(4) = undefined;
 
     for (0..iterations) |iter| {
         const len = random.uintLessThan(usize, buf.len + 1);
@@ -76,6 +76,29 @@ pub fn main(init: std.process.Init) !void {
             var cfg = cfg_val;
             cfg.deinit();
         } else |_| {}
+
+        // Fuzz Kokoro IPA vocab tokenizer (ASCII LUT + affricate folding + UTF-8 decoding)
+        if ((iter & 3) == 3 and len <= 128) {
+            if (tts.g2p.vocab.encodeKokoroTokens(init.gpa, buf[0..len])) |toks| {
+                init.gpa.free(toks);
+            } else |_| {}
+        }
+
+        // Fuzz locale parser, alias resolver, preset lookup, and PCM telemetry analyzer
+        _ = tts.Locale.parse(buf[0..@min(len, 64)]);
+        _ = tts.voice.presets.resolveAlias(buf[0..@min(len, 64)]);
+        if (tts.voice.presets.loadBuiltin(init.gpa, buf[0..@min(len, 64)])) |opt_v| {
+            if (opt_v) |v_val| {
+                var v = v_val;
+                v.deinit(init.gpa);
+            }
+        } else |_| {}
+        if (len >= 4) {
+            const aligned_len = (len / 4) * 4;
+            const floats: []const f32 = std.mem.bytesAsSlice(f32, @as([]align(@alignOf(f32)) const u8, @alignCast(buf[0..aligned_len])));
+            const stats = tts.fx.master.analyzePcm(floats, if ((iter & 15) == 0) 0 else 24000);
+            std.mem.doNotOptimizeAway(stats);
+        }
     }
 
     std.debug.print("zig-tts fuzz: {d} cases, seed {d}, ok\n", .{ iterations, seed });

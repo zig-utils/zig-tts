@@ -21,6 +21,33 @@ fn benchG2pMultilingualDeFr() void {
     fr.deinit(std.heap.smp_allocator);
 }
 
+fn benchG2pAcronymsSemver() void {
+    var g2p = tts.g2p.frontend.phonemize(
+        std.heap.smp_allocator,
+        "<p>zig-tts v0.1.0 API SDK runs 10-20x faster with <prosody volume=\"+3dB\">SSML</prosody>.</p>",
+        .{ .locale = .en },
+    ) catch unreachable;
+    sink +%= g2p.full_ipa.len;
+    g2p.deinit(std.heap.smp_allocator);
+}
+
+fn benchKokoroVocabTokenize() void {
+    const toks = tts.g2p.vocab.encodeKokoroTokens(
+        std.heap.smp_allocator,
+        "fˈɪl ðə tɹˈɛʒɚɹi wɪð ˈɑnəst ɡˈoʊld, kˈæptən, ænd dʒˈupɪtɚ ʃˈæl tˈoʊst jɔɹ nˈeɪm.",
+    ) catch unreachable;
+    sink +%= toks.len;
+    std.heap.smp_allocator.free(toks);
+}
+
+fn benchAnalyzePcm() void {
+    const buf = g_pcm_bench[0..];
+    const st = tts.fx.master.analyzePcm(buf, 24000);
+    sink +%= st.clipped_samples;
+}
+
+var g_pcm_bench: [24000]f32 = undefined;
+
 fn benchZvoiceRoundTrip() void {
     const v = &g_voice.?;
     const packed_bytes = tts.voice.pack.writeZvoice(std.heap.smp_allocator, v) catch unreachable;
@@ -71,10 +98,17 @@ pub fn main(init: std.process.Init) !void {
     g_voice = try g_engine.?.loadPresetVoice("settlers.jupiter");
     defer g_voice.?.deinit(std.heap.smp_allocator);
 
+    for (0..g_pcm_bench.len) |i| {
+        g_pcm_bench[i] = 0.35 * @sin(2.0 * std.math.pi * 220.0 * @as(f32, @floatFromInt(i)) / 24000.0);
+    }
+
     var suite = bench.BenchmarkSuite.init(init.gpa, init.io);
     defer suite.deinit();
     try suite.add("g2p phonemize en (normalizer + contractions)", benchG2pPhonemize);
     try suite.add("g2p phonemize de+fr (utf8 casefold + compounds)", benchG2pMultilingualDeFr);
+    try suite.add("g2p acronyms + ranges + semver + ssml", benchG2pAcronymsSemver);
+    try suite.add("kokoro vocab O(1) lut tokenize", benchKokoroVocabTokenize);
+    try suite.add("analyzePcm 1s 24kHz telemetry", benchAnalyzePcm);
     try suite.add("zvoice pack + sha256 verify round-trip", benchZvoiceRoundTrip);
     try suite.add("formant synthesize settlers.jupiter (24kHz)", benchFormantJupiter);
     try suite.add("formant + 48kHz kaiser-sinc resample", benchFormant48kSinc);
