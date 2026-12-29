@@ -76,12 +76,12 @@ pub fn parseVoiceJson(allocator: std.mem.Allocator, json_bytes: []const u8) !Voi
             if (id_obj.get("traits")) |tv| {
                 if (tv == .object) {
                     const t = tv.object;
-                    if (getFloat(t, "age")) |x| v.traits.age = x;
-                    if (getFloat(t, "depth")) |x| v.traits.depth = x;
-                    if (getFloat(t, "warmth")) |x| v.traits.warmth = x;
-                    if (getFloat(t, "rasp")) |x| v.traits.rasp = x;
-                    if (getFloat(t, "breathiness")) |x| v.traits.breathiness = x;
-                    if (getFloat(t, "expressiveness")) |x| v.traits.expressiveness = x;
+                    if (getFloat(t, "age")) |x| v.traits.age = std.math.clamp(x, -1.0, 1.0);
+                    if (getFloat(t, "depth")) |x| v.traits.depth = std.math.clamp(x, -1.0, 1.0);
+                    if (getFloat(t, "warmth")) |x| v.traits.warmth = std.math.clamp(x, -1.0, 1.0);
+                    if (getFloat(t, "rasp")) |x| v.traits.rasp = std.math.clamp(x, 0.0, 1.0);
+                    if (getFloat(t, "breathiness")) |x| v.traits.breathiness = std.math.clamp(x, 0.0, 1.0);
+                    if (getFloat(t, "expressiveness")) |x| v.traits.expressiveness = std.math.clamp(x, 0.0, 2.5);
                 }
             }
         }
@@ -91,18 +91,18 @@ pub fn parseVoiceJson(allocator: std.mem.Allocator, json_bytes: []const u8) !Voi
     if (obj.get("prosody")) |pv| {
         if (pv == .object) {
             const p = pv.object;
-            if (getFloat(p, "speaking_rate")) |x| v.prosody.speaking_rate = x;
-            if (getFloat(p, "pitch_semitones")) |x| v.prosody.pitch_semitones = x;
-            if (getFloat(p, "formant_shift")) |x| v.prosody.formant_shift = x;
-            if (getFloat(p, "pause_scale")) |x| v.prosody.pause_scale = x;
+            if (getFloat(p, "speaking_rate")) |x| v.prosody.speaking_rate = std.math.clamp(x, 0.4, 2.5);
+            if (getFloat(p, "pitch_semitones")) |x| v.prosody.pitch_semitones = std.math.clamp(x, -12.0, 12.0);
+            if (getFloat(p, "formant_shift")) |x| v.prosody.formant_shift = std.math.clamp(x, 0.65, 1.55);
+            if (getFloat(p, "pause_scale")) |x| v.prosody.pause_scale = std.math.clamp(x, 0.25, 4.0);
         }
     }
 
     // Formant fallback
     if (obj.get("formant")) |fv| {
         if (fv == .object) {
-            if (getFloat(fv.object, "base_f0_hz")) |x| v.formant.base_f0_hz = x;
-            if (getFloat(fv.object, "open_quotient")) |x| v.formant.open_quotient = x;
+            if (getFloat(fv.object, "base_f0_hz")) |x| v.formant.base_f0_hz = std.math.clamp(x, 45.0, 450.0);
+            if (getFloat(fv.object, "open_quotient")) |x| v.formant.open_quotient = std.math.clamp(x, 0.30, 0.90);
         }
     }
 
@@ -111,9 +111,9 @@ pub fn parseVoiceJson(allocator: std.mem.Allocator, json_bytes: []const u8) !Voi
         if (fxv == .object) {
             const fx = fxv.object;
             if (getBool(fx, "enabled")) |x| v.fx.enabled = x;
-            if (getFloat(fx, "high_pass_hz")) |x| v.fx.high_pass_hz = x;
-            if (getFloat(fx, "loudness_lufs")) |x| v.fx.loudness_lufs = x;
-            if (getFloat(fx, "true_peak_db")) |x| v.fx.true_peak_db = x;
+            if (getFloat(fx, "high_pass_hz")) |x| v.fx.high_pass_hz = std.math.clamp(x, 0.0, 2000.0);
+            if (getFloat(fx, "loudness_lufs")) |x| v.fx.loudness_lufs = std.math.clamp(x, -40.0, -6.0);
+            if (getFloat(fx, "true_peak_db")) |x| v.fx.true_peak_db = std.math.clamp(x, -12.0, 0.0);
             if (getBool(fx, "trim_silence")) |x| v.fx.trim_silence = x;
 
             if (fx.get("eq")) |eqv| {
@@ -125,9 +125,9 @@ pub fn parseVoiceJson(allocator: std.mem.Allocator, json_bytes: []const u8) !Voi
                         const ft_s = getStr(bo, "type") orelse "peak";
                         v.fx.eq_bands[cnt] = .{
                             .filter_type = if (std.mem.eql(u8, ft_s, "low_shelf")) .low_shelf else if (std.mem.eql(u8, ft_s, "high_shelf")) .high_shelf else if (std.mem.eql(u8, ft_s, "high_pass")) .high_pass else if (std.mem.eql(u8, ft_s, "low_pass")) .low_pass else .peak,
-                            .freq_hz = getFloat(bo, "freq_hz") orelse 1000.0,
-                            .gain_db = getFloat(bo, "gain_db") orelse 0.0,
-                            .q = getFloat(bo, "q") orelse 0.707,
+                            .freq_hz = std.math.clamp(getFloat(bo, "freq_hz") orelse 1000.0, 20.0, 20000.0),
+                            .gain_db = std.math.clamp(getFloat(bo, "gain_db") orelse 0.0, -24.0, 24.0),
+                            .q = std.math.clamp(getFloat(bo, "q") orelse 0.707, 0.1, 20.0),
                         };
                         cnt += 1;
                     }
@@ -137,38 +137,38 @@ pub fn parseVoiceJson(allocator: std.mem.Allocator, json_bytes: []const u8) !Voi
             if (fx.get("deesser")) |dv| {
                 if (dv == .object) {
                     if (getBool(dv.object, "enabled")) |x| v.fx.deesser_enabled = x;
-                    if (getFloat(dv.object, "freq_hz")) |x| v.fx.deesser_freq_hz = x;
-                    if (getFloat(dv.object, "threshold_db")) |x| v.fx.deesser_threshold_db = x;
+                    if (getFloat(dv.object, "freq_hz")) |x| v.fx.deesser_freq_hz = std.math.clamp(x, 2000.0, 12000.0);
+                    if (getFloat(dv.object, "threshold_db")) |x| v.fx.deesser_threshold_db = std.math.clamp(x, -60.0, 0.0);
                 }
             }
             if (fx.get("compressor")) |cv| {
                 if (cv == .object) {
                     if (getBool(cv.object, "enabled")) |x| v.fx.compressor_enabled = x;
-                    if (getFloat(cv.object, "threshold_db")) |x| v.fx.compressor_threshold_db = x;
-                    if (getFloat(cv.object, "ratio")) |x| v.fx.compressor_ratio = x;
-                    if (getFloat(cv.object, "attack_ms")) |x| v.fx.compressor_attack_ms = x;
-                    if (getFloat(cv.object, "release_ms")) |x| v.fx.compressor_release_ms = x;
+                    if (getFloat(cv.object, "threshold_db")) |x| v.fx.compressor_threshold_db = std.math.clamp(x, -60.0, 0.0);
+                    if (getFloat(cv.object, "ratio")) |x| v.fx.compressor_ratio = std.math.clamp(x, 1.0, 20.0);
+                    if (getFloat(cv.object, "attack_ms")) |x| v.fx.compressor_attack_ms = std.math.clamp(x, 0.1, 250.0);
+                    if (getFloat(cv.object, "release_ms")) |x| v.fx.compressor_release_ms = std.math.clamp(x, 5.0, 2000.0);
                 }
             }
             if (fx.get("saturation")) |sv| {
                 if (sv == .object) {
                     const ms = getStr(sv.object, "mode") orelse "none";
                     v.fx.saturation_mode = if (std.mem.eql(u8, ms, "tape")) .tape else if (std.mem.eql(u8, ms, "tube")) .tube else .none;
-                    if (getFloat(sv.object, "drive")) |x| v.fx.saturation_drive = x;
+                    if (getFloat(sv.object, "drive")) |x| v.fx.saturation_drive = std.math.clamp(x, 0.0, 1.0);
                 }
             }
             if (fx.get("reverb")) |rv| {
                 if (rv == .object) {
                     if (getStr(rv.object, "preset")) |ps| v.fx.reverb_preset = voice_mod.ReverbPresetKind.parse(ps);
-                    if (getFloat(rv.object, "wet")) |x| v.fx.reverb_wet = x;
-                    if (getInt(rv.object, "predelay_ms")) |x| v.fx.reverb_predelay_ms = @intCast(@max(0, x));
+                    if (getFloat(rv.object, "wet")) |x| v.fx.reverb_wet = std.math.clamp(x, 0.0, 1.0);
+                    if (getInt(rv.object, "predelay_ms")) |x| v.fx.reverb_predelay_ms = @intCast(std.math.clamp(x, 0, 200));
                 }
             }
             if (fx.get("divine_layer")) |dlv| {
                 if (dlv == .object) {
                     if (getBool(dlv.object, "enabled")) |x| v.fx.divine_enabled = x;
-                    if (getFloat(dlv.object, "sub_octave_db")) |x| v.fx.divine_sub_db = x;
-                    if (getFloat(dlv.object, "chorus_wet")) |x| v.fx.divine_chorus_wet = x;
+                    if (getFloat(dlv.object, "sub_octave_db")) |x| v.fx.divine_sub_db = std.math.clamp(x, -40.0, -6.0);
+                    if (getFloat(dlv.object, "chorus_wet")) |x| v.fx.divine_chorus_wet = std.math.clamp(x, 0.0, 0.5);
                 }
             }
         }
@@ -346,6 +346,18 @@ pub fn writeZvoice(allocator: std.mem.Allocator, v: *const Voice) ![]u8 {
         n_chunks += 1;
     }
 
+    var vits_bytes: []u8 = &.{};
+    defer if (vits_bytes.len > 0) allocator.free(vits_bytes);
+    if (v.vits_embed.len > 0 and v.vits_embed.len <= 4096) {
+        vits_bytes = try allocator.alloc(u8, 4 + v.vits_embed.len * 4);
+        std.mem.writeInt(u32, vits_bytes[0..4], @intCast(v.vits_embed.len), .little);
+        for (v.vits_embed, 0..) |val, i| {
+            std.mem.writeInt(u32, vits_bytes[4 + i * 4 ..][0..4], @bitCast(val), .little);
+        }
+        chunks_buf[n_chunks] = .{ .tag = "VITS".*, .data = vits_bytes };
+        n_chunks += 1;
+    }
+
     if (v.lexicon_json) |lex| {
         chunks_buf[n_chunks] = .{ .tag = "LEXI".*, .data = lex };
         n_chunks += 1;
@@ -362,7 +374,9 @@ pub fn writeZvoice(allocator: std.mem.Allocator, v: *const Voice) ![]u8 {
     @memset(out, 0);
     @memcpy(out[0..4], &ZVCE_MAGIC);
     std.mem.writeInt(u16, out[4..6], 1, .little);
-    const flags: u16 = (if (styl_bytes.len > 0) @as(u16, 1) else 0) | (if (v.lexicon_json != null) @as(u16, 4) else 0);
+    const flags: u16 = (if (styl_bytes.len > 0) @as(u16, 1) else 0) |
+        (if (vits_bytes.len > 0) @as(u16, 2) else 0) |
+        (if (v.lexicon_json != null) @as(u16, 4) else 0);
     std.mem.writeInt(u16, out[6..8], flags, .little);
     std.mem.writeInt(u32, out[8..12], @intCast(n_chunks), .little);
 
@@ -403,6 +417,7 @@ pub fn parseZvoice(allocator: std.mem.Allocator, bytes: []const u8) !Voice {
 
     var meta_slice: ?[]const u8 = null;
     var styl_slice: ?[]const u8 = null;
+    var vits_slice: ?[]const u8 = null;
     var lexi_slice: ?[]const u8 = null;
 
     for (0..chunk_count) |i| {
@@ -416,6 +431,7 @@ pub fn parseZvoice(allocator: std.mem.Allocator, bytes: []const u8) !Voice {
         const slice = bytes[off .. off + len];
         if (std.mem.eql(u8, tag, "META")) meta_slice = slice;
         if (std.mem.eql(u8, tag, "STYL")) styl_slice = slice;
+        if (std.mem.eql(u8, tag, "VITS")) vits_slice = slice;
         if (std.mem.eql(u8, tag, "LEXI")) lexi_slice = slice;
     }
 
@@ -441,6 +457,22 @@ pub fn parseZvoice(allocator: std.mem.Allocator, bytes: []const u8) !Voice {
         }
         v.style_rows = rows;
         v.style_vector = vec;
+    }
+
+    if (vits_slice) |vs| {
+        if (vs.len < 4) return error.InvalidVoice;
+        const dim: usize = std.mem.readInt(u32, vs[0..4], .little);
+        if (dim == 0 or dim > 4096 or vs.len < 4 + dim * 4) return error.InvalidVoice;
+        const emb = try allocator.alloc(f32, dim);
+        for (0..dim) |k| {
+            const val: f32 = @bitCast(std.mem.readInt(u32, vs[4 + k * 4 ..][0..4], .little));
+            if (!std.math.isFinite(val)) {
+                allocator.free(emb);
+                return error.InvalidVoice;
+            }
+            emb[k] = val;
+        }
+        v.vits_embed = emb;
     }
 
     if (lexi_slice) |lx| {
@@ -477,6 +509,14 @@ fn appendJsonStr(buf: *std.ArrayList(u8), allocator: std.mem.Allocator, s: []con
         '"' => try buf.appendSlice(allocator, "\\\""),
         '\\' => try buf.appendSlice(allocator, "\\\\"),
         '\n' => try buf.appendSlice(allocator, "\\n"),
+        '\r' => try buf.appendSlice(allocator, "\\r"),
+        '\t' => try buf.appendSlice(allocator, "\\t"),
+        0x08 => try buf.appendSlice(allocator, "\\b"),
+        0x0c => try buf.appendSlice(allocator, "\\f"),
+        0x00...0x07, 0x0b, 0x0e...0x1f => {
+            var esc: [6]u8 = undefined;
+            try buf.appendSlice(allocator, std.fmt.bufPrint(&esc, "\\u{x:0>4}", .{c}) catch unreachable);
+        },
         else => try buf.append(allocator, c),
     };
     try buf.append(allocator, '"');
@@ -496,6 +536,8 @@ test "zvoice binary pack round-trip preserves EQ, saturation, styles, and detect
     defer v.deinit(a);
     v.style_rows = 1;
     v.style_vector = try a.dupe(f32, &style);
+    const vits_emb = [_]f32{ 0.125, -0.5, 0.75, 0.25 };
+    v.vits_embed = try a.dupe(f32, &vits_emb);
 
     const packed_bytes = try writeZvoice(a, &v);
     defer a.free(packed_bytes);
@@ -510,6 +552,20 @@ test "zvoice binary pack round-trip preserves EQ, saturation, styles, and detect
     try std.testing.expectEqual(@as(usize, 1), reloaded.styles.len);
     try std.testing.expectEqualStrings("commanding", reloaded.styles[0].name);
     try std.testing.expectApproxEqAbs(style[42], reloaded.style_vector[42], 1e-6);
+    try std.testing.expectEqual(@as(usize, 4), reloaded.vits_embed.len);
+    try std.testing.expectApproxEqAbs(@as(f32, -0.5), reloaded.vits_embed[1], 1e-6);
+
+    // Control characters in description must round-trip as valid JSON, and out-of-range DSP fields clamp safely
+    const tricky = "{\"id\":\"t\",\"name\":\"A\\tB\",\"description\":\"Line1\\r\\nLine2\",\"prosody\":{\"speaking_rate\":-5,\"formant_shift\":99},\"fx\":{\"compressor\":{\"ratio\":0}}}";
+    var vt = try parseVoiceJson(a, tricky);
+    defer vt.deinit(a);
+    try std.testing.expect(vt.prosody.speaking_rate >= 0.4);
+    try std.testing.expect(vt.fx.compressor_ratio >= 1.0);
+    const rejson = try writeVoiceJson(a, &vt);
+    defer a.free(rejson);
+    var vt2 = try parseVoiceJson(a, rejson);
+    defer vt2.deinit(a);
+    try std.testing.expectEqualStrings("A\tB", vt2.name);
 
     // Flip 1 byte in payload -> must fail with CorruptVoicePack
     packed_bytes[packed_bytes.len - 1] ^= 0x01;
