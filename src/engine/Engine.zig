@@ -110,6 +110,28 @@ pub const TtsEngine = struct {
         self.* = undefined;
     }
 
+    pub fn hasKokoro(self: *const TtsEngine) bool {
+        return self.kokoro_model != null;
+    }
+
+    pub fn hasVits(self: *const TtsEngine) bool {
+        return self.vits_model != null;
+    }
+
+    /// Hot-load or replace the Kokoro-82M neural checkpoint on a live engine.
+    pub fn loadKokoroBytes(self: *TtsEngine, bytes: []const u8) !void {
+        const km = try kokoro.KokoroModel.loadFromBytes(self.allocator, bytes);
+        if (self.kokoro_model) |*old| old.deinit();
+        self.kokoro_model = km;
+    }
+
+    /// Hot-load or replace the VITS/Piper neural checkpoint on a live engine.
+    pub fn loadVitsBytes(self: *TtsEngine, bytes: []const u8) !void {
+        const vm = try vits.VitsModel.loadFromBytes(self.allocator, bytes);
+        if (self.vits_model) |*old| old.deinit();
+        self.vits_model = vm;
+    }
+
     /// Resolve a voice by built-in preset ID (e.g. `"settlers.jupiter"`, `"narrator"`).
     pub fn loadPresetVoice(self: *const TtsEngine, id: []const u8) !Voice {
         return (try presets.loadBuiltin(self.allocator, id)) orelse error.VoiceNotFound;
@@ -134,6 +156,8 @@ pub const TtsEngine = struct {
         var comps_buf: [16]blend.WeightedVector = undefined;
         var weighted_f0: f32 = 0.0;
         var w_sum: f32 = 0.0;
+        var primary_locale: Locale = .en;
+        var max_w: f32 = -1.0;
 
         const blends_copy = try self.allocator.alloc(voice_mod.BlendComponent, entries.len);
         var blends_inited: usize = 0;
@@ -143,10 +167,12 @@ pub const TtsEngine = struct {
         }
 
         for (entries, 0..) |e, i| {
+            const safe_w: f32 = if (math.isFinite(e.weight)) @max(e.weight, 0.0) else 0.0;
+            const safe_pw: f32 = if (math.isFinite(e.prosody_weight) and e.prosody_weight >= 0.0) e.prosody_weight else safe_w;
             blends_copy[i] = .{
                 .voice_id = try self.allocator.dupe(u8, e.voice_id),
-                .weight = e.weight,
-                .prosody_weight = e.prosody_weight,
+                .weight = safe_w,
+                .prosody_weight = if (math.isFinite(e.prosody_weight)) e.prosody_weight else -1.0,
             };
             blends_inited = i + 1;
             if (try presets.loadBuiltin(self.allocator, e.voice_id)) |preset_v| {
@@ -157,16 +183,20 @@ pub const TtsEngine = struct {
                 } else {
                     bases_buf[i] = blend.deterministicBaseStyle(e.voice_id);
                 }
-                weighted_f0 += pv.formant.base_f0_hz * @max(e.weight, 0.0);
+                weighted_f0 += pv.formant.base_f0_hz * safe_w;
+                if (safe_w > max_w) {
+                    max_w = safe_w;
+                    primary_locale = pv.locale;
+                }
             } else {
                 bases_buf[i] = blend.deterministicBaseStyle(e.voice_id);
-                weighted_f0 += 124.0 * @max(e.weight, 0.0);
+                weighted_f0 += 124.0 * safe_w;
             }
-            w_sum += @max(e.weight, 0.0);
+            w_sum += safe_w;
             comps_buf[i] = .{
                 .vec = &bases_buf[i],
-                .timbre_weight = e.weight,
-                .prosody_weight = if (e.prosody_weight >= 0) e.prosody_weight else e.weight,
+                .timbre_weight = safe_w,
+                .prosody_weight = safe_pw,
             };
         }
 
@@ -188,6 +218,7 @@ pub const TtsEngine = struct {
             .id = id_str,
             .name = name_str,
             .description = desc_str,
+            .locale = primary_locale,
             .blends = blends_copy,
             .traits = traits,
             .prosody = prosody,
@@ -336,6 +367,8 @@ pub const TtsEngine = struct {
             report = mres.report;
         } else {
             mastered_pcm = try self.allocator.dupe(f32, raw_pcm);
+            const st = master.analyzePcm(mastered_pcm, native_sr);
+            report = .{ .integrated_lufs = st.rms_db, .true_peak_db = st.peak_db, .gain_applied_db = 0.0 };
         }
         defer self.allocator.free(mastered_pcm);
 
@@ -400,21 +433,24 @@ pub const TtsEngine = struct {
         });
         defer g2p.deinit(self.allocator);
 
-        // Group segments into speech chunks (absorbing trailing pause segments into their preceding speech chunk)
+        // Group segments into speech chunks (preserving any leading pause before the first chunk
+        // and absorbing trailing pause segments into their preceding speech chunk)
         const ChunkRange = struct { start: usize, end: usize, primary: usize };
         var ranges: std.ArrayList(ChunkRange) = .empty;
         defer ranges.deinit(self.allocator);
         var idx: usize = 0;
+        var pending_start: usize = 0;
         while (idx < g2p.segments.len) {
             if (g2p.segments[idx].ipa.len == 0) {
                 idx += 1;
                 continue;
             }
-            const start = idx;
+            const start = pending_start;
             const primary = idx;
             idx += 1;
             while (idx < g2p.segments.len and g2p.segments[idx].ipa.len == 0) : (idx += 1) {}
             try ranges.append(self.allocator, .{ .start = start, .end = idx, .primary = primary });
+            pending_start = idx;
         }
 
         const clock_io = std.Io.Threaded.global_single_threaded.io();
