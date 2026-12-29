@@ -61,6 +61,12 @@
         <label>Locale
           <select id="vLocale"><option value="en">English (en)</option><option value="de">Deutsch (de)</option><option value="fr">Français (fr)</option></select>
         </label>
+        <label>Delivery Style
+          <select id="vStyle"><option value="">Default</option></select>
+        </label>
+        <label>Sample Rate
+          <select id="vSampleRate"><option value="24000" selected>24 kHz (Native)</option><option value="16000">16 kHz (Telephony)</option><option value="44100">44.1 kHz (CD)</option><option value="48000">48 kHz (Broadcast)</option></select>
+        </label>
       </div>
       <div id="pad" class="pad" title="Drag to sculpt Warmth (X) and Depth (Y)">
         <span class="pad-lbl" style="top:6px;left:8px;">Deep / Booming</span>
@@ -75,6 +81,7 @@
         <label>Expressiveness: <span id="lblExpr">1.30</span><input id="sExpr" type="range" min="0.3" max="1.8" step="0.05" value="1.30" /></label>
         <label>Age: <span id="lblAge">0.35</span><input id="sAge" type="range" min="-1" max="1" step="0.05" value="0.35" /></label>
         <label>Rasp / Grit: <span id="lblRasp">0.18</span><input id="sRasp" type="range" min="0" max="1" step="0.02" value="0.18" /></label>
+        <label>Breathiness: <span id="lblBreath">0.08</span><input id="sBreath" type="range" min="0" max="1" step="0.02" value="0.08" /></label>
       </div>
       <label>Signature Sample Line
         <select id="samplePicker">
@@ -96,7 +103,7 @@
         <button class="chip" data-ins=' <say-as interpret-as="characters">S3</say-as> '>+spell-out</button>
         <button class="chip" data-ins=" [Salve](/ˈsalweɪ/) ">+IPA</button>
       </div>
-      <label>Audition Text (live IPA preview updates as you type)
+      <label>Audition Text (live IPA preview updates as you type &middot; Cmd/Ctrl+Enter to synthesize)
         <textarea id="auditionText">Fill the treasury with honest gold, Captain, and Jupiter shall toast your name with amphorae of Falernian wine.</textarea>
       </label>
       <div class="row">
@@ -144,7 +151,11 @@
       <textarea id="sceneScript" style="min-height:82px;font-family:ui-monospace,monospace;font-size:11px;">settlers.jupiter | -0.45 | Rome shall outlast every pyramid!
 settlers.horus | 0.45 | Only beneath the eternal sun of the Nile.
 settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textarea>
-      <button id="btnScenePlay" class="secondary" style="width:100%;margin-top:6px;">Render Stereo Scene</button>
+      <div class="row" style="margin-top:6px;">
+        <button id="btnScenePlay" class="secondary" style="flex:1;">Render Stereo Scene</button>
+        <button id="btnSceneVtt" class="chip">VTT</button>
+        <button id="btnSceneSrt" class="chip">SRT</button>
+      </div>
 
       <hr style="border-color:var(--border);margin:10px 0;" />
       <h2>Clone Voice (Mic or WAV/FLAC)</h2>
@@ -157,10 +168,10 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
     </section>
   </main>
   <script>
-    let voices = [], activeId = 'settlers.jupiter', depthVal = 0.65, warmthVal = 0.30, slotAUrl = null, lastBlobUrl = null, ipaTimer = null;
+    let voices = [], activeId = 'settlers.jupiter', activeStyles = {}, depthVal = 0.65, warmthVal = 0.30, slotAUrl = null, lastBlobUrl = null, ipaTimer = null;
     const $ = id => document.getElementById(id);
     const bindSlider = (id, lbl) => $(id).addEventListener('input', () => $(lbl).textContent = $(id).value);
-    [['sPitch','lblPitch'],['sRate','lblRate'],['sFormant','lblFormant'],['sExpr','lblExpr'],['sAge','lblAge'],['sRasp','lblRasp'],['sRev','lblRev'],['sLufs','lblLufs']].forEach(([a,b])=>bindSlider(a,b));
+    [['sPitch','lblPitch'],['sRate','lblRate'],['sFormant','lblFormant'],['sExpr','lblExpr'],['sAge','lblAge'],['sRasp','lblRasp'],['sBreath','lblBreath'],['sRev','lblRev'],['sLufs','lblLufs']].forEach(([a,b])=>bindSlider(a,b));
 
     function setSlider(id, lbl, val) { $(id).value = val; $(lbl).textContent = String(val); }
     function syncPadDot() {
@@ -170,10 +181,32 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
       $('padDot').style.top = (y * 100) + '%';
     }
 
+    function downloadBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
+
     function hydrateFromVoice(v) {
       activeId = v.id;
+      activeStyles = v.styles || {};
       $('vName').value = v.name || v.id;
       $('vLocale').value = v.locale || 'en';
+      const styleSel = $('vStyle');
+      styleSel.replaceChildren();
+      const defOpt = document.createElement('option');
+      defOpt.value = '';
+      defOpt.textContent = 'Default';
+      styleSel.appendChild(defOpt);
+      for (const sName of Object.keys(activeStyles)) {
+        const opt = document.createElement('option');
+        opt.value = sName;
+        opt.textContent = sName;
+        styleSel.appendChild(opt);
+      }
       const tr = (v.identity && v.identity.traits) || {};
       const pr = v.prosody || {};
       const fx = v.fx || {};
@@ -182,6 +215,7 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
       syncPadDot();
       setSlider('sAge', 'lblAge', tr.age ?? 0);
       setSlider('sRasp', 'lblRasp', tr.rasp ?? 0);
+      setSlider('sBreath', 'lblBreath', tr.breathiness ?? 0.08);
       setSlider('sExpr', 'lblExpr', tr.expressiveness ?? 1.0);
       setSlider('sPitch', 'lblPitch', pr.pitch_semitones ?? 0);
       setSlider('sRate', 'lblRate', pr.speaking_rate ?? 1.0);
@@ -194,15 +228,17 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
     }
 
     function currentRecipe() {
-      return {
+      const rec = {
         id: activeId,
         name: $('vName').value,
         locale: $('vLocale').value,
         engine: 'auto',
-        identity: { traits: { age: +$('sAge').value, depth: depthVal, warmth: warmthVal, rasp: +$('sRasp').value, expressiveness: +$('sExpr').value } },
+        identity: { traits: { age: +$('sAge').value, depth: depthVal, warmth: warmthVal, rasp: +$('sRasp').value, breathiness: +$('sBreath').value, expressiveness: +$('sExpr').value } },
         prosody: { speaking_rate: +$('sRate').value, pitch_semitones: +$('sPitch').value, formant_shift: +$('sFormant').value },
         fx: { reverb: { preset: $('fxReverb').value, wet: +$('sRev').value }, divine_layer: { enabled: $('fxDivine').checked }, loudness_lufs: +$('sLufs').value }
       };
+      if (Object.keys(activeStyles).length > 0) rec.styles = activeStyles;
+      return rec;
     }
 
     function scheduleLiveIpa() {
@@ -220,6 +256,9 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
       }, 220);
     }
     $('auditionText').addEventListener('input', scheduleLiveIpa);
+    $('auditionText').addEventListener('keydown', e => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); $('btnPreview').click(); }
+    });
     $('vLocale').addEventListener('change', scheduleLiveIpa);
 
     document.querySelectorAll('button[data-ins]').forEach(btn => {
@@ -247,6 +286,7 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
       setSlider('sExpr', 'lblExpr', rand(0.85, 1.5, 0.05));
       setSlider('sAge', 'lblAge', rand(-0.6, 0.8, 0.05));
       setSlider('sRasp', 'lblRasp', rand(0, 0.45, 0.02));
+      setSlider('sBreath', 'lblBreath', rand(0, 0.5, 0.02));
       const rev = pick(['none','small_room','medium_room','large_hall','cathedral','plate']);
       $('fxReverb').value = rev;
       setSlider('sRev', 'lblRev', rev === 'none' ? 0 : rand(0.08, 0.28, 0.02));
@@ -296,10 +336,16 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
       const res = await fetch('/api/voices');
       voices = await res.json();
       renderList();
-      const optsHtml = voices.map(v => `<option value="${v.id}">${v.name} (${v.id})</option>`).join('');
       ['blendV1','blendV2','blendV3'].forEach((id, idx) => {
-        $(id).innerHTML = optsHtml;
-        if (voices[idx]) $(id).value = voices[idx].id;
+        const sel = $(id);
+        sel.replaceChildren();
+        for (const v of voices) {
+          const opt = document.createElement('option');
+          opt.value = v.id;
+          opt.textContent = `${v.name} (${v.id})`;
+          sel.appendChild(opt);
+        }
+        if (voices[idx]) sel.value = voices[idx].id;
       });
       const def = voices.find(v => v.id === activeId) || voices[0];
       if (def) hydrateFromVoice(def);
@@ -307,12 +353,16 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
 
     function renderList() {
       const q = ($('voiceSearch').value || '').trim().toLowerCase();
-      $('voiceList').innerHTML = '';
+      $('voiceList').replaceChildren();
       for (const v of voices) {
         if (q && !(v.name.toLowerCase().includes(q) || v.id.toLowerCase().includes(q) || (v.locale || '').toLowerCase().includes(q) || (v.description || '').toLowerCase().includes(q))) continue;
         const b = document.createElement('button');
         b.className = 'voice-btn' + (v.id === activeId ? ' active' : '');
-        b.innerHTML = `<strong>${v.name}</strong><small>${v.id} &middot; ${v.locale}</small>`;
+        const strong = document.createElement('strong');
+        strong.textContent = v.name;
+        const small = document.createElement('small');
+        small.textContent = `${v.id} · ${v.locale}`;
+        b.append(strong, small);
         b.onclick = () => { hydrateFromVoice(v); renderList(); };
         $('voiceList').appendChild(b);
       }
@@ -322,11 +372,14 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
     async function playWavResponse(res, label) {
       const ipa = res.headers.get('X-TTS-IPA') || '';
       const lufs = res.headers.get('X-TTS-LUFS') || '';
+      const rtf = res.headers.get('X-TTS-RTF') || '';
       if (ipa) $('ipaOut').textContent = `/${ipa}/`;
-      $('status').textContent = label || (lufs ? `Ready (${lufs} LUFS)` : 'Ready');
+      const meta = [lufs ? `${lufs} LUFS` : '', rtf ? `RTF ${rtf}` : ''].filter(Boolean).join(', ');
+      $('status').textContent = label || (meta ? `Ready (${meta})` : 'Ready');
       const buf = await res.arrayBuffer();
       drawWaveFromWav(buf);
       const blob = new Blob([buf], { type: 'audio/wav' });
+      if (lastBlobUrl && lastBlobUrl !== slotAUrl) URL.revokeObjectURL(lastBlobUrl);
       lastBlobUrl = URL.createObjectURL(blob);
       $('player').src = lastBlobUrl;
       $('player').play().catch(()=>{});
@@ -334,7 +387,9 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
 
     $('btnPreview').onclick = async () => {
       $('status').textContent = 'Synthesizing...';
-      const res = await fetch('/api/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ voice: currentRecipe(), text: $('auditionText').value }) });
+      const body = { voice: currentRecipe(), text: $('auditionText').value, sample_rate: +$('vSampleRate').value };
+      if ($('vStyle').value) body.style = $('vStyle').value;
+      const res = await fetch('/api/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       if (!res.ok) { $('status').textContent = 'Error: ' + res.status; return; }
       await playWavResponse(res);
     };
@@ -351,22 +406,39 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
       await playWavResponse(res);
     };
 
-    $('btnScenePlay').onclick = async () => {
-      const turns = $('sceneScript').value.split('\n').map(l => l.trim()).filter(Boolean).map(line => {
+    function parseSceneTurns() {
+      return $('sceneScript').value.split('\n').map(l => l.trim()).filter(Boolean).map(line => {
         const parts = line.split('|').map(s => s.trim());
         return parts.length >= 3
           ? { voice: parts[0], pan: parseFloat(parts[1]) || 0, text: parts.slice(2).join(' | '), pause_after_ms: 280 }
           : { voice: parts[0] || 'narrator', pan: 0, text: parts[1] || '', pause_after_ms: 280 };
       }).filter(t => t.text.length > 0);
+    }
+
+    $('btnScenePlay').onclick = async () => {
+      const turns = parseSceneTurns();
       if (turns.length === 0) return;
       $('status').textContent = `Rendering ${turns.length}-turn stereo scene...`;
-      const res = await fetch('/api/dialogue', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stereo: true, sample_rate: 24000, turns }) });
+      const res = await fetch('/api/dialogue', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stereo: true, sample_rate: +$('vSampleRate').value, turns }) });
       if (!res.ok) { $('status').textContent = 'Scene error: ' + res.status; return; }
       await playWavResponse(res, `Stereo scene ready (${turns.length} turns)`);
     };
 
+    async function exportSceneCaptions(fmt) {
+      const turns = parseSceneTurns();
+      if (turns.length === 0) return;
+      $('status').textContent = `Exporting scene ${fmt.toUpperCase()}...`;
+      const res = await fetch(`/api/dialogue?format=${fmt}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stereo: true, sample_rate: +$('vSampleRate').value, turns }) });
+      if (!res.ok) { $('status').textContent = 'Caption export error: ' + res.status; return; }
+      downloadBlob(await res.blob(), `scene.${fmt}`);
+      $('status').textContent = `Downloaded scene.${fmt}`;
+    }
+    $('btnSceneVtt').onclick = () => exportSceneCaptions('vtt');
+    $('btnSceneSrt').onclick = () => exportSceneCaptions('srt');
+
     $('btnSaveA').onclick = () => {
       if (!lastBlobUrl) return;
+      if (slotAUrl && slotAUrl !== lastBlobUrl) URL.revokeObjectURL(slotAUrl);
       slotAUrl = lastBlobUrl;
       $('btnPlayA').disabled = false;
       $('status').textContent = 'Saved Slot A for A/B compare';
@@ -379,12 +451,11 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
 
     $('btnExportJson').onclick = () => {
       const blob = new Blob([JSON.stringify(currentRecipe(), null, 2)], { type: 'application/json' });
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${activeId}.voice.json`; a.click();
+      downloadBlob(blob, `${activeId}.voice.json`);
     };
     $('btnExportPack').onclick = async () => {
       const res = await fetch('/api/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(currentRecipe()) });
-      const blob = await res.blob();
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${activeId}.zvoice`; a.click();
+      downloadBlob(await res.blob(), `${activeId}.zvoice`);
     };
     async function copySnippet(text, label) {
       try {
@@ -410,8 +481,7 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
       if (!res.ok) { $('status').textContent = 'Clone failed (' + res.status + ')'; return; }
       const f0 = res.headers.get('X-TTS-Clone-F0') || '?';
       const dur = res.headers.get('X-TTS-Clone-Duration') || '?';
-      const blob = await res.blob();
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'cloned_voice.zvoice'; a.click();
+      downloadBlob(await res.blob(), 'cloned_voice.zvoice');
       $('status').textContent = `Cloned! F0=${f0} Hz (${dur}s speech)`;
     }
 
