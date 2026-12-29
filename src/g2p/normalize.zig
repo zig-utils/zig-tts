@@ -95,6 +95,16 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
             i += 1;
             continue;
         }
+        if (input[i] == '#' and i + 1 < input.len and std.ascii.isDigit(input[i + 1])) {
+            if (out.items.len > 0 and !std.ascii.isWhitespace(out.items[out.items.len - 1])) try out.append(allocator, ' ');
+            try out.appendSlice(allocator, switch (locale) {
+                .en => "number ",
+                .de => "Nummer ",
+                .fr => "numéro ",
+            });
+            i += 1;
+            continue;
+        }
 
         // Currency symbols (`$50`, `$12.50`, `€20`, `€12,50`, `£10`)
         if (input[i] == '$' or std.mem.startsWith(u8, input[i..], "€") or std.mem.startsWith(u8, input[i..], "£")) {
@@ -179,18 +189,42 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
                 if (out.items.len > 0 and !std.ascii.isWhitespace(out.items[out.items.len - 1])) {
                     try out.append(allocator, ' ');
                 }
-                // Time (`HH:MM`)
+                // ISO Date (`YYYY-MM-DD`, e.g. `2026-12-29`)
+                if (!had_comma and digits == 4 and whole >= 1600 and whole <= 2199 and j + 6 <= input.len and
+                    input[j] == '-' and std.ascii.isDigit(input[j + 1]) and std.ascii.isDigit(input[j + 2]) and
+                    input[j + 3] == '-' and std.ascii.isDigit(input[j + 4]) and std.ascii.isDigit(input[j + 5]) and
+                    (j + 6 == input.len or !std.ascii.isDigit(input[j + 6])))
+                {
+                    const month: u64 = @as(u64, input[j + 1] - '0') * 10 + @as(u64, input[j + 2] - '0');
+                    const day: u64 = @as(u64, input[j + 4] - '0') * 10 + @as(u64, input[j + 5] - '0');
+                    if (month >= 1 and month <= 12 and day >= 1 and day <= 31) {
+                        try appendIsoDate(&out, allocator, whole, month, day, locale);
+                        i = j + 6;
+                        continue;
+                    }
+                }
+                // Time (`HH:MM` with optional `AM`/`PM`)
                 if (whole <= 23 and j + 2 < input.len and input[j] == ':' and std.ascii.isDigit(input[j + 1]) and std.ascii.isDigit(input[j + 2]) and (j + 3 == input.len or !std.ascii.isDigit(input[j + 3]))) {
                     const mins: u64 = @as(u64, input[j + 1] - '0') * 10 + @as(u64, input[j + 2] - '0');
                     if (mins < 60) {
+                        var k = j + 3;
+                        const k_sp = if (k < input.len and input[k] == ' ') k + 1 else k;
+                        const has_ampm = (locale == .en and k_sp + 2 <= input.len and
+                            (std.ascii.eqlIgnoreCase(input[k_sp .. k_sp + 2], "am") or std.ascii.eqlIgnoreCase(input[k_sp .. k_sp + 2], "pm")) and
+                            (k_sp + 2 == input.len or !std.ascii.isAlphabetic(input[k_sp + 2])));
                         try appendNumber(&out, allocator, whole, locale);
-                        if (mins == 0 and locale == .en) {
+                        if (mins == 0 and locale == .en and !has_ampm) {
                             try out.appendSlice(allocator, " o'clock");
                         } else if (mins > 0) {
                             if (mins < 10 and locale == .en) try out.appendSlice(allocator, " oh ") else try out.append(allocator, ' ');
                             try appendNumber(&out, allocator, mins, locale);
                         }
-                        i = j + 3;
+                        if (has_ampm) {
+                            const is_am = (input[k_sp] == 'a' or input[k_sp] == 'A');
+                            try out.appendSlice(allocator, if (is_am) " A M" else " P M");
+                            k = k_sp + 2;
+                        }
+                        i = k;
                         continue;
                     }
                 }
@@ -228,6 +262,17 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
                         i = j + 2;
                         continue;
                     }
+                }
+                // Multiplier (`3x` -> `three times` / `drei mal` / `trois fois`)
+                if (!had_comma and j < input.len and (input[j] == 'x' or input[j] == 'X') and (j + 1 == input.len or !std.ascii.isAlphanumeric(input[j + 1]))) {
+                    try appendNumber(&out, allocator, whole, locale);
+                    try out.appendSlice(allocator, switch (locale) {
+                        .en => " times",
+                        .de => " mal",
+                        .fr => " fois",
+                    });
+                    i = j + 1;
+                    continue;
                 }
                 var is_percent = false;
                 if (j < input.len and input[j] == '%') {
@@ -702,6 +747,44 @@ test "normalizeText expands numbers, ordinals, currency, times, decimals, and Ro
     try std.testing.expectEqualStrings("Wait...", clauses[0].text);
     try std.testing.expectEqual(Intonation.interrogative, clauses[1].intonation);
     try std.testing.expectEqual(Intonation.exclamative, clauses[2].intonation);
+
+    // ISO dates, #N numbers, 12-hour AM/PM times, multipliers, and km/h
+    const ext = try normalizeText(a, "Squad #4 departs 2026-12-29 at 9:05 AM doing 60km/h with 3x speed!", .en);
+    defer a.free(ext);
+    try std.testing.expect(std.mem.indexOf(u8, ext, "number four") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ext, "December twenty ninth, twenty twenty six") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ext, "nine oh five A M") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ext, "sixty kilometers per hour") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ext, "three times") != null);
+}
+
+fn appendIsoDate(out: *std.ArrayList(u8), allocator: std.mem.Allocator, year: u64, month: u64, day: u64, locale: Locale) !void {
+    const months_en = [_][]const u8{ "", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
+    const months_de = [_][]const u8{ "", "Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember" };
+    const months_fr = [_][]const u8{ "", "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre" };
+    switch (locale) {
+        .en => {
+            try out.appendSlice(allocator, months_en[month]);
+            try out.append(allocator, ' ');
+            try appendOrdinalEn(out, allocator, day);
+            try out.appendSlice(allocator, ", ");
+            try appendYearEn(out, allocator, year);
+        },
+        .de => {
+            try appendNumberDe(out, allocator, day);
+            try out.append(allocator, ' ');
+            try out.appendSlice(allocator, months_de[month]);
+            try out.append(allocator, ' ');
+            try appendNumberDe(out, allocator, year);
+        },
+        .fr => {
+            try appendNumberFr(out, allocator, day);
+            try out.append(allocator, ' ');
+            try out.appendSlice(allocator, months_fr[month]);
+            try out.append(allocator, ' ');
+            try appendNumberFr(out, allocator, year);
+        },
+    }
 }
 
 fn matchFraction(num: u64, denom: u64, locale: Locale) ?[]const u8 {
@@ -764,6 +847,7 @@ fn matchUnitSuffix(s: []const u8, singular: bool, locale: Locale) ?AbbrevMatch {
         .{ .k = "kHz", .sing = "kilohertz", .plur = "kilohertz" },
         .{ .k = "Hz", .sing = "hertz", .plur = "hertz" },
         .{ .k = "mph", .sing = "mile per hour", .plur = "miles per hour" },
+        .{ .k = "km/h", .sing = "kilometer per hour", .plur = "kilometers per hour" },
         .{ .k = "km", .sing = "kilometer", .plur = "kilometers" },
         .{ .k = "cm", .sing = "centimeter", .plur = "centimeters" },
         .{ .k = "mm", .sing = "millimeter", .plur = "millimeters" },
@@ -782,6 +866,7 @@ fn matchUnitSuffix(s: []const u8, singular: bool, locale: Locale) ?AbbrevMatch {
     const de_units = [_]UnitKV{
         .{ .k = "kHz", .sing = "Kilohertz", .plur = "Kilohertz" },
         .{ .k = "Hz", .sing = "Hertz", .plur = "Hertz" },
+        .{ .k = "km/h", .sing = "Kilometer pro Stunde", .plur = "Kilometer pro Stunde" },
         .{ .k = "km", .sing = "Kilometer", .plur = "Kilometer" },
         .{ .k = "kg", .sing = "Kilogramm", .plur = "Kilogramm" },
         .{ .k = "ms", .sing = "Millisekunde", .plur = "Millisekunden" },
@@ -793,6 +878,7 @@ fn matchUnitSuffix(s: []const u8, singular: bool, locale: Locale) ?AbbrevMatch {
     const fr_units = [_]UnitKV{
         .{ .k = "kHz", .sing = "kilohertz", .plur = "kilohertz" },
         .{ .k = "Hz", .sing = "hertz", .plur = "hertz" },
+        .{ .k = "km/h", .sing = "kilomètre par heure", .plur = "kilomètres par heure" },
         .{ .k = "km", .sing = "kilomètre", .plur = "kilomètres" },
         .{ .k = "kg", .sing = "kilogramme", .plur = "kilogrammes" },
         .{ .k = "ms", .sing = "milliseconde", .plur = "millisecondes" },
