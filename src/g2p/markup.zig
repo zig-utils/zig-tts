@@ -103,8 +103,10 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
                     cur = stack[depth];
                 }
             } else if (std.mem.startsWith(u8, tag, "pause") or std.mem.startsWith(u8, tag, "break")) {
-                const ms = parseDurationMs(tag) orelse 250;
-                try spans.append(allocator, .{ .kind = .pause, .content = "", .pause_ms = @min(ms, 5000) });
+                const ms = parseBreakDurationMs(tag) orelse 250;
+                if (ms > 0) {
+                    try spans.append(allocator, .{ .kind = .pause, .content = "", .pause_ms = @min(ms, 5000) });
+                }
             } else if (std.mem.startsWith(u8, tag, "ipa")) {
                 const end_ipa = std.mem.indexOfPos(u8, input, close + 1, "</ipa>") orelse {
                     if (strict) return error.InvalidMarkup;
@@ -214,8 +216,9 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
 fn extractAttr(tag: []const u8, attr_name: []const u8) ?[]const u8 {
     var pos: usize = 0;
     while (std.mem.indexOfPos(u8, tag, pos, attr_name)) |idx| {
+        const at_boundary = (idx == 0 or std.ascii.isWhitespace(tag[idx - 1]));
         const after_name = idx + attr_name.len;
-        if (after_name < tag.len and tag[after_name] == '=') {
+        if (at_boundary and after_name < tag.len and tag[after_name] == '=') {
             const q_idx = after_name + 1;
             if (q_idx < tag.len and (tag[q_idx] == '"' or tag[q_idx] == '\'')) {
                 const quote = tag[q_idx];
@@ -249,12 +252,95 @@ fn parsePitchAttr(s: []const u8) ?f32 {
     return parseFirstFloat(s);
 }
 
-fn parseDurationMs(tag: []const u8) ?u32 {
-    const val = parseFirstFloat(tag) orelse return null;
-    if (val <= 0) return null;
-    if (std.mem.indexOf(u8, tag, "ms") != null) return @intFromFloat(@min(val, 5000.0));
-    if (std.mem.indexOfScalar(u8, tag, 's') != null) return @intFromFloat(@min(val * 1000.0, 5000.0));
-    return @intFromFloat(@min(val, 5000.0));
+fn parseBreakDurationMs(tag: []const u8) ?u32 {
+    if (extractAttr(tag, "time")) |tv| {
+        return parseDurationValueMs(tv);
+    }
+    if (extractAttr(tag, "strength")) |sv| {
+        if (std.ascii.eqlIgnoreCase(sv, "none")) return 0;
+        if (std.ascii.eqlIgnoreCase(sv, "x-weak")) return 100;
+        if (std.ascii.eqlIgnoreCase(sv, "weak")) return 180;
+        if (std.ascii.eqlIgnoreCase(sv, "medium")) return 300;
+        if (std.ascii.eqlIgnoreCase(sv, "strong")) return 550;
+        if (std.ascii.eqlIgnoreCase(sv, "x-strong")) return 850;
+    }
+    // Shorthand `<pause 350ms>` or `<pause 1.2s>` or `<pause 350>`
+    const after_name = if (std.mem.startsWith(u8, tag, "pause")) tag[5..] else if (std.mem.startsWith(u8, tag, "break")) tag[5..] else tag;
+    return parseDurationValueMs(after_name);
+}
+
+fn parseDurationValueMs(s: []const u8) ?u32 {
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) {
+        if (std.ascii.isDigit(s[i]) or ((s[i] == '-' or s[i] == '+') and i + 1 < s.len and std.ascii.isDigit(s[i + 1]))) {
+            var j = i + 1;
+            while (j < s.len and (std.ascii.isDigit(s[j]) or s[j] == '.')) j += 1;
+            const val = std.fmt.parseFloat(f32, s[i..j]) catch return null;
+            if (val <= 0 or !std.math.isFinite(val)) return null;
+            const unit = std.mem.trimStart(u8, s[j..], " \t");
+            if (unit.len >= 2 and std.ascii.eqlIgnoreCase(unit[0..2], "ms")) {
+                return @intFromFloat(@min(val, 5000.0));
+            }
+            if (unit.len >= 1 and (unit[0] == 's' or unit[0] == 'S') and (unit.len == 1 or !std.ascii.isAlphabetic(unit[1]))) {
+                return @intFromFloat(@min(val * 1000.0, 5000.0));
+            }
+            return @intFromFloat(@min(val, 5000.0));
+        }
+    }
+    return null;
+}
+
+/// Strip SSML tags and Misaki `[word](/ipa/)` annotations into clean human-readable caption text
+/// suitable for WebVTT / SubRip subtitles.
+pub fn stripMarkup(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+
+    var i: usize = 0;
+    while (i < input.len) {
+        if (input[i] == '[') {
+            if (std.mem.indexOfPos(u8, input, i + 1, "](/")) |mid| {
+                if (std.mem.indexOfPos(u8, input, mid + 3, "/)")) |end| {
+                    try out.appendSlice(allocator, input[i + 1 .. mid]);
+                    i = end + 2;
+                    continue;
+                }
+            }
+        }
+        if (input[i] == '<') {
+            if (std.mem.indexOfScalarPos(u8, input, i + 1, '>')) |close| {
+                const tag = std.mem.trim(u8, input[i + 1 .. close], " \t");
+                if (std.mem.startsWith(u8, tag, "sub")) {
+                    if (std.mem.indexOfPos(u8, input, close + 1, "</sub>")) |end_sub| {
+                        const display = extractAttr(tag, "alias") orelse input[close + 1 .. end_sub];
+                        try out.appendSlice(allocator, display);
+                        i = end_sub + 6;
+                        continue;
+                    }
+                }
+                if (std.mem.startsWith(u8, tag, "pause") or std.mem.startsWith(u8, tag, "break")) {
+                    if (out.items.len > 0 and !std.ascii.isWhitespace(out.items[out.items.len - 1])) {
+                        try out.append(allocator, ' ');
+                    }
+                }
+                i = close + 1;
+                continue;
+            }
+        }
+        if (std.ascii.isWhitespace(input[i])) {
+            if (out.items.len > 0 and out.items[out.items.len - 1] != ' ') {
+                try out.append(allocator, ' ');
+            }
+        } else {
+            try out.append(allocator, input[i]);
+        }
+        i += 1;
+    }
+
+    const trimmed = std.mem.trim(u8, out.items, " ");
+    const res = try allocator.dupe(u8, trimmed);
+    out.deinit(allocator);
+    return res;
 }
 
 fn parseFirstFloat(s: []const u8) ?f32 {
@@ -280,4 +366,16 @@ test "parseMarkup handles W3C SSML speak, prosody, sub, say-as, pause, and Misak
     try std.testing.expectApproxEqAbs(@as(f32, -2.0), spans[4].pitch_semitones, 1e-4);
     try std.testing.expectEqual(SpanKind.spell_out, spans[6].kind);
     try std.testing.expectEqualStrings("XP", spans[6].content);
+
+    // Regression: `<pause 300>` must be 300ms (not 5000ms from 's' in "pause"), and W3C break strength works
+    const pspans = try parseMarkup(a, "<pause 300><break time=\"1.5s\"/><break strength=\"strong\"/><break strength=\"none\"/>", true);
+    defer a.free(pspans);
+    try std.testing.expectEqual(@as(usize, 3), pspans.len);
+    try std.testing.expectEqual(@as(u32, 300), pspans[0].pause_ms);
+    try std.testing.expectEqual(@as(u32, 1500), pspans[1].pause_ms);
+    try std.testing.expectEqual(@as(u32, 550), pspans[2].pause_ms);
+
+    const stripped = try stripMarkup(a, "<speak>Hail [Q'nqüra](/kənˈkjʊəɹə/)!<break time=\"300ms\"/><sub alias=\"Settlers Three\">S3</sub></speak>");
+    defer a.free(stripped);
+    try std.testing.expectEqualStrings("Hail Q'nqüra! Settlers Three", stripped);
 }

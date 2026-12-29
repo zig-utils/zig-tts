@@ -49,14 +49,12 @@ pub fn phonemize(
     raw_text: []const u8,
     opts: FrontendOptions,
 ) !FrontendResult {
-    const norm = try normalize.normalizeText(allocator, raw_text, opts.locale);
-    defer allocator.free(norm);
+    if (raw_text.len > normalize.max_input_bytes) return error.TextTooLarge;
 
-    const clauses = try normalize.splitClauses(allocator, norm, opts.max_clause_chars);
-    defer {
-        for (clauses) |c| allocator.free(c.text);
-        allocator.free(clauses);
-    }
+    // Parse markup FIRST so multi-sentence `<prosody>` / `<rate>` / `<pitch>` / `<emphasis>`
+    // / `<speak>` tags span clauses cleanly without breaking nesting or strict validation.
+    const spans = try markup.parseMarkup(allocator, raw_text, opts.strict_markup);
+    defer allocator.free(spans);
 
     var segments: std.ArrayList(PhonemeSegment) = .empty;
     errdefer {
@@ -66,59 +64,65 @@ pub fn phonemize(
     var full_ipa: std.ArrayList(u8) = .empty;
     errdefer full_ipa.deinit(allocator);
 
-    for (clauses) |clause| {
-        const spans = try markup.parseMarkup(allocator, clause.text, opts.strict_markup);
-        defer allocator.free(spans);
-
-        for (spans, 0..) |span, si| {
-            const is_last_span = (si + 1 == spans.len);
-            switch (span.kind) {
-                .pause => {
-                    try segments.append(allocator, .{
-                        .ipa = try allocator.dupe(u8, ""),
-                        .intonation = .continuation,
-                        .pause_after_ms = span.pause_ms,
-                    });
-                },
-                .ipa => {
-                    const ipa = try allocator.dupe(u8, std.mem.trim(u8, span.content, " \t"));
-                    if (full_ipa.items.len > 0 and ipa.len > 0) try full_ipa.append(allocator, ' ');
+    for (spans) |span| {
+        switch (span.kind) {
+            .pause => {
+                try segments.append(allocator, .{
+                    .ipa = try allocator.dupe(u8, ""),
+                    .intonation = .continuation,
+                    .pause_after_ms = span.pause_ms,
+                });
+            },
+            .ipa => {
+                const ipa = try allocator.dupe(u8, std.mem.trim(u8, span.content, " \t"));
+                errdefer allocator.free(ipa);
+                if (full_ipa.items.len > 0 and ipa.len > 0) try full_ipa.append(allocator, ' ');
+                try full_ipa.appendSlice(allocator, ipa);
+                try segments.append(allocator, .{
+                    .ipa = ipa,
+                    .intonation = .continuation,
+                    .pause_after_ms = 0,
+                    .rate_scale = span.rate_scale,
+                    .pitch_semitones = span.pitch_semitones,
+                    .emphasis = span.emphasis,
+                });
+            },
+            .spell_out => {
+                const ipa = try spellOutToIpa(allocator, span.content, opts.locale);
+                if (ipa.len > 0) {
+                    errdefer allocator.free(ipa);
+                    if (full_ipa.items.len > 0) try full_ipa.append(allocator, ' ');
                     try full_ipa.appendSlice(allocator, ipa);
                     try segments.append(allocator, .{
                         .ipa = ipa,
-                        .intonation = if (is_last_span) clause.intonation else .continuation,
-                        .pause_after_ms = if (is_last_span) clause.pause_after_ms else 0,
-                        .rate_scale = span.rate_scale,
+                        .intonation = .continuation,
+                        .pause_after_ms = 0,
+                        .rate_scale = span.rate_scale * 0.92,
                         .pitch_semitones = span.pitch_semitones,
                         .emphasis = span.emphasis,
                     });
-                },
-                .spell_out => {
-                    const ipa = try spellOutToIpa(allocator, span.content);
+                } else {
+                    allocator.free(ipa);
+                }
+            },
+            .text => {
+                const norm = try normalize.normalizeText(allocator, span.content, opts.locale);
+                defer allocator.free(norm);
+                const clauses = try normalize.splitClauses(allocator, norm, opts.max_clause_chars);
+                defer {
+                    for (clauses) |c| allocator.free(c.text);
+                    allocator.free(clauses);
+                }
+                for (clauses) |clause| {
+                    const ipa = try textSpanToIpa(allocator, clause.text, opts);
                     if (ipa.len > 0) {
+                        errdefer allocator.free(ipa);
                         if (full_ipa.items.len > 0) try full_ipa.append(allocator, ' ');
                         try full_ipa.appendSlice(allocator, ipa);
                         try segments.append(allocator, .{
                             .ipa = ipa,
-                            .intonation = if (is_last_span) clause.intonation else .continuation,
-                            .pause_after_ms = if (is_last_span) clause.pause_after_ms else 0,
-                            .rate_scale = span.rate_scale * 0.92,
-                            .pitch_semitones = span.pitch_semitones,
-                            .emphasis = span.emphasis,
-                        });
-                    } else {
-                        allocator.free(ipa);
-                    }
-                },
-                .text => {
-                    const ipa = try textSpanToIpa(allocator, span.content, opts);
-                    if (ipa.len > 0) {
-                        if (full_ipa.items.len > 0) try full_ipa.append(allocator, ' ');
-                        try full_ipa.appendSlice(allocator, ipa);
-                        try segments.append(allocator, .{
-                            .ipa = ipa,
-                            .intonation = if (is_last_span) clause.intonation else .continuation,
-                            .pause_after_ms = if (is_last_span) clause.pause_after_ms else 0,
+                            .intonation = clause.intonation,
+                            .pause_after_ms = clause.pause_after_ms,
                             .rate_scale = span.rate_scale,
                             .pitch_semitones = span.pitch_semitones,
                             .emphasis = span.emphasis,
@@ -126,8 +130,8 @@ pub fn phonemize(
                     } else {
                         allocator.free(ipa);
                     }
-                },
-            }
+                }
+            },
         }
     }
 
@@ -137,48 +141,129 @@ pub fn phonemize(
     };
 }
 
-fn spellOutToIpa(allocator: std.mem.Allocator, content: []const u8) ![]u8 {
+fn spellOutToIpa(allocator: std.mem.Allocator, content: []const u8, locale: Locale) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
     for (content) |c| {
-        const sym: ?[]const u8 = switch (std.ascii.toLower(c)) {
-            'a' => "eɪ",
-            'b' => "biː",
-            'c' => "siː",
-            'd' => "diː",
-            'e' => "iː",
-            'f' => "ɛf",
-            'g' => "dʒiː",
-            'h' => "eɪtʃ",
-            'i' => "aɪ",
-            'j' => "dʒeɪ",
-            'k' => "keɪ",
-            'l' => "ɛl",
-            'm' => "ɛm",
-            'n' => "ɛn",
-            'o' => "oʊ",
-            'p' => "piː",
-            'q' => "kjuː",
-            'r' => "ɑːɹ",
-            's' => "ɛs",
-            't' => "tiː",
-            'u' => "juː",
-            'v' => "viː",
-            'w' => "ˈdʌbəljuː",
-            'x' => "ɛks",
-            'y' => "waɪ",
-            'z' => "ziː",
-            '0' => "ˈzɪɹoʊ",
-            '1' => "wʌn",
-            '2' => "tuː",
-            '3' => "θɹiː",
-            '4' => "fɔːɹ",
-            '5' => "faɪv",
-            '6' => "sɪks",
-            '7' => "ˈsɛvən",
-            '8' => "eɪt",
-            '9' => "naɪn",
-            else => null,
+        const lc = std.ascii.toLower(c);
+        const sym: ?[]const u8 = switch (locale) {
+            .en => switch (lc) {
+                'a' => "eɪ",
+                'b' => "biː",
+                'c' => "siː",
+                'd' => "diː",
+                'e' => "iː",
+                'f' => "ɛf",
+                'g' => "dʒiː",
+                'h' => "eɪtʃ",
+                'i' => "aɪ",
+                'j' => "dʒeɪ",
+                'k' => "keɪ",
+                'l' => "ɛl",
+                'm' => "ɛm",
+                'n' => "ɛn",
+                'o' => "oʊ",
+                'p' => "piː",
+                'q' => "kjuː",
+                'r' => "ɑːɹ",
+                's' => "ɛs",
+                't' => "tiː",
+                'u' => "juː",
+                'v' => "viː",
+                'w' => "ˈdʌbəljuː",
+                'x' => "ɛks",
+                'y' => "waɪ",
+                'z' => "ziː",
+                '0' => "ˈzɪɹoʊ",
+                '1' => "wʌn",
+                '2' => "tuː",
+                '3' => "θɹiː",
+                '4' => "fɔːɹ",
+                '5' => "faɪv",
+                '6' => "sɪks",
+                '7' => "ˈsɛvən",
+                '8' => "eɪt",
+                '9' => "naɪn",
+                else => null,
+            },
+            .de => switch (lc) {
+                'a' => "aː",
+                'b' => "beː",
+                'c' => "tseː",
+                'd' => "deː",
+                'e' => "eː",
+                'f' => "ɛf",
+                'g' => "ɡeː",
+                'h' => "haː",
+                'i' => "iː",
+                'j' => "jɔt",
+                'k' => "kaː",
+                'l' => "ɛl",
+                'm' => "ɛm",
+                'n' => "ɛn",
+                'o' => "oː",
+                'p' => "peː",
+                'q' => "kuː",
+                'r' => "ɛʁ",
+                's' => "ɛs",
+                't' => "teː",
+                'u' => "uː",
+                'v' => "faʊ",
+                'w' => "veː",
+                'x' => "ɪks",
+                'y' => "ˈʏpsɪlɔn",
+                'z' => "tsɛt",
+                '0' => "nʊl",
+                '1' => "aɪns",
+                '2' => "tsvaɪ",
+                '3' => "dʁaɪ",
+                '4' => "fiːɐ",
+                '5' => "fʏnf",
+                '6' => "zɛks",
+                '7' => "ˈziːbən",
+                '8' => "axt",
+                '9' => "nɔʏn",
+                else => null,
+            },
+            .fr => switch (lc) {
+                'a' => "a",
+                'b' => "be",
+                'c' => "se",
+                'd' => "de",
+                'e' => "ø",
+                'f' => "ɛf",
+                'g' => "ʒe",
+                'h' => "aʃ",
+                'i' => "i",
+                'j' => "ʒi",
+                'k' => "ka",
+                'l' => "ɛl",
+                'm' => "ɛm",
+                'n' => "ɛn",
+                'o' => "o",
+                'p' => "pe",
+                'q' => "ky",
+                'r' => "ɛʁ",
+                's' => "ɛs",
+                't' => "te",
+                'u' => "y",
+                'v' => "ve",
+                'w' => "dubləve",
+                'x' => "iks",
+                'y' => "iɡʁɛk",
+                'z' => "zɛd",
+                '0' => "zeʁo",
+                '1' => "œ̃",
+                '2' => "dø",
+                '3' => "tʁwa",
+                '4' => "katʁ",
+                '5' => "sɛ̃k",
+                '6' => "sis",
+                '7' => "sɛt",
+                '8' => "ɥit",
+                '9' => "nœf",
+                else => null,
+            },
         };
         if (sym) |s| {
             if (out.items.len > 0) try out.append(allocator, ' ');
@@ -393,4 +478,20 @@ test "frontend phonemizes Settlers III lore, English morphology, and German comp
     var de_res = try phonemize(a, "Goldmine und Sägewerk!", .{ .locale = .de });
     defer de_res.deinit(a);
     try std.testing.expect(std.mem.indexOf(u8, de_res.full_ipa, "ɡɔltˈmiːnə") != null);
+
+    // Multi-sentence strict SSML prosody must preserve rate & pitch across clauses
+    var ssml_res = try phonemize(a, "<speak><prosody rate=\"85%\" pitch=\"-2st\">First sentence. Second question?</prosody></speak>", .{
+        .locale = .en,
+        .strict_markup = true,
+    });
+    defer ssml_res.deinit(a);
+    try std.testing.expectEqual(@as(usize, 2), ssml_res.segments.len);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.85), ssml_res.segments[0].rate_scale, 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.85), ssml_res.segments[1].rate_scale, 1e-4);
+    try std.testing.expectEqual(Intonation.interrogative, ssml_res.segments[1].intonation);
+
+    // Locale-aware spell-out in German & French
+    var de_spell = try phonemize(a, "<say-as interpret-as=\"characters\">Z3</say-as>", .{ .locale = .de });
+    defer de_spell.deinit(a);
+    try std.testing.expectEqualStrings("tsɛt dʁaɪ", de_spell.full_ipa);
 }
