@@ -96,16 +96,33 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
             continue;
         }
 
-        // Currency symbols (`$50`, `$12.50`, `€20`, `£10`)
+        // Currency symbols (`$50`, `$12.50`, `€20`, `€12,50`, `£10`)
         if (input[i] == '$' or std.mem.startsWith(u8, input[i..], "€") or std.mem.startsWith(u8, input[i..], "£")) {
-            const sym_len: usize = if (input[i] == '$') 1 else if (std.mem.startsWith(u8, input[i..], "€")) 3 else 2;
-            const unit_sing: []const u8 = if (input[i] == '$') "dollar" else if (std.mem.startsWith(u8, input[i..], "€")) "euro" else "pound";
-            const unit_plur: []const u8 = if (input[i] == '$') "dollars" else if (std.mem.startsWith(u8, input[i..], "€")) "euros" else "pounds";
+            const is_usd = (input[i] == '$');
+            const is_eur = std.mem.startsWith(u8, input[i..], "€");
+            const sym_len: usize = if (is_usd) 1 else if (is_eur) 3 else 2;
+            const unit_sing: []const u8 = if (is_usd) "dollar" else if (is_eur) "euro" else switch (locale) {
+                .en => "pound",
+                .de => "Pfund",
+                .fr => "livre",
+            };
+            const unit_plur: []const u8 = if (is_usd) switch (locale) {
+                .de => "Dollar",
+                else => "dollars",
+            } else if (is_eur) switch (locale) {
+                .de => "Euro",
+                else => "euros",
+            } else switch (locale) {
+                .en => "pounds",
+                .de => "Pfund",
+                .fr => "livres",
+            };
+            const dec_sep: u8 = if (locale == .en) '.' else ',';
             if (i + sym_len < input.len and std.ascii.isDigit(input[i + sym_len])) {
                 var j = i + sym_len;
                 var whole: u64 = 0;
                 var digits: usize = 0;
-                while (j < input.len and (std.ascii.isDigit(input[j]) or (input[j] == ',' and j + 3 < input.len and std.ascii.isDigit(input[j + 1])))) : (j += 1) {
+                while (j < input.len and (std.ascii.isDigit(input[j]) or (input[j] == ',' and locale == .en and j + 3 < input.len and std.ascii.isDigit(input[j + 1])))) : (j += 1) {
                     if (input[j] == ',') continue;
                     if (digits < 12) whole = whole * 10 + (input[j] - '0');
                     digits += 1;
@@ -114,13 +131,21 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
                 try appendNumber(&out, allocator, whole, locale);
                 try out.append(allocator, ' ');
                 try out.appendSlice(allocator, if (whole == 1) unit_sing else unit_plur);
-                if (j + 2 < input.len and input[j] == '.' and std.ascii.isDigit(input[j + 1]) and std.ascii.isDigit(input[j + 2])) {
+                if (j + 2 < input.len and (input[j] == '.' or input[j] == dec_sep) and std.ascii.isDigit(input[j + 1]) and std.ascii.isDigit(input[j + 2])) {
                     const cents: u64 = @as(u64, input[j + 1] - '0') * 10 + @as(u64, input[j + 2] - '0');
                     j += 3;
                     if (cents > 0) {
-                        try out.appendSlice(allocator, " and ");
+                        try out.appendSlice(allocator, switch (locale) {
+                            .en => " and ",
+                            .de => " und ",
+                            .fr => " et ",
+                        });
                         try appendNumber(&out, allocator, cents, locale);
-                        try out.appendSlice(allocator, if (cents == 1) " cent" else " cents");
+                        try out.appendSlice(allocator, switch (locale) {
+                            .en => if (cents == 1) " cent" else " cents",
+                            .de => " Cent",
+                            .fr => if (cents == 1) " centime" else " centimes",
+                        });
                     }
                 }
                 i = j;
@@ -166,6 +191,15 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
                             try appendNumber(&out, allocator, mins, locale);
                         }
                         i = j + 3;
+                        continue;
+                    }
+                }
+                // Common fractions (`1/2`, `1/3`, `2/3`, `1/4`, `3/4`)
+                if (!had_comma and j + 1 < input.len and input[j] == '/' and std.ascii.isDigit(input[j + 1]) and (j + 2 == input.len or !std.ascii.isDigit(input[j + 2]))) {
+                    const denom: u64 = input[j + 1] - '0';
+                    if (matchFraction(whole, denom, locale)) |frac_text| {
+                        try out.appendSlice(allocator, frac_text);
+                        i = j + 2;
                         continue;
                     }
                 }
@@ -240,11 +274,13 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
             }
         }
 
-        // Common abbreviations
-        if (matchAbbrev(input[i..], locale)) |m| {
-            try out.appendSlice(allocator, m.expanded);
-            i += m.consumed;
-            continue;
+        // Common abbreviations (word-start boundary required so e.g. "COM." never matches "M.")
+        if (i == 0 or !std.ascii.isAlphabetic(input[i - 1])) {
+            if (matchAbbrev(input[i..], locale)) |m| {
+                try out.appendSlice(allocator, m.expanded);
+                i += m.consumed;
+                continue;
+            }
         }
 
         // Collapse repeated whitespace
@@ -358,6 +394,14 @@ fn appendOrdinalEn(out: *std.ArrayList(u8), allocator: std.mem.Allocator, n: u64
             try out.appendSlice(allocator, " hundred ");
             try appendOrdinalEn(out, allocator, n % 100);
         }
+    } else if (n < 1_000_000) {
+        try appendNumberEn(out, allocator, n / 1000);
+        if (n % 1000 == 0) {
+            try out.appendSlice(allocator, " thousandth");
+        } else {
+            try out.appendSlice(allocator, " thousand ");
+            try appendOrdinalEn(out, allocator, n % 1000);
+        }
     } else {
         try appendNumberEn(out, allocator, n);
         try out.appendSlice(allocator, "th");
@@ -394,12 +438,19 @@ fn appendNumberEn(out: *std.ArrayList(u8), allocator: std.mem.Allocator, n: u64)
             try out.append(allocator, ' ');
             try appendNumberEn(out, allocator, n % 1000);
         }
-    } else {
+    } else if (n < 1_000_000_000) {
         try appendNumberEn(out, allocator, n / 1_000_000);
         try out.appendSlice(allocator, " million");
         if (n % 1_000_000 != 0) {
             try out.append(allocator, ' ');
             try appendNumberEn(out, allocator, n % 1_000_000);
+        }
+    } else {
+        try appendNumberEn(out, allocator, n / 1_000_000_000);
+        try out.appendSlice(allocator, " billion");
+        if (n % 1_000_000_000 != 0) {
+            try out.append(allocator, ' ');
+            try appendNumberEn(out, allocator, n % 1_000_000_000);
         }
     }
 }
@@ -430,11 +481,27 @@ fn appendNumberDe(out: *std.ArrayList(u8), allocator: std.mem.Allocator, n: u64)
         try out.appendSlice(allocator, "hundert");
         if (n % 100 != 0) try appendNumberDe(out, allocator, n % 100);
     } else if (n < 1_000_000) {
-        try appendNumberDe(out, allocator, n / 1000);
+        if (n / 1000 == 1) {
+            try out.appendSlice(allocator, "ein");
+        } else {
+            try appendNumberDe(out, allocator, n / 1000);
+        }
         try out.appendSlice(allocator, "tausend");
         if (n % 1000 != 0) {
             try out.append(allocator, ' ');
             try appendNumberDe(out, allocator, n % 1000);
+        }
+    } else if (n < 1_000_000_000) {
+        const mil = n / 1_000_000;
+        if (mil == 1) {
+            try out.appendSlice(allocator, "eine Million");
+        } else {
+            try appendNumberDe(out, allocator, mil);
+            try out.appendSlice(allocator, " Millionen");
+        }
+        if (n % 1_000_000 != 0) {
+            try out.append(allocator, ' ');
+            try appendNumberDe(out, allocator, n % 1_000_000);
         }
     } else {
         var buf: [32]u8 = undefined;
@@ -477,8 +544,12 @@ fn appendNumberFr(out: *std.ArrayList(u8), allocator: std.mem.Allocator, n: u64)
             try out.appendSlice(allocator, ones[n % 10]);
         }
     } else if (n < 80) {
-        try out.appendSlice(allocator, "soixante ");
-        try out.appendSlice(allocator, ones[10 + (n % 10)]);
+        if (n == 71) {
+            try out.appendSlice(allocator, "soixante et onze");
+        } else {
+            try out.appendSlice(allocator, "soixante ");
+            try out.appendSlice(allocator, ones[10 + (n % 10)]);
+        }
     } else if (n < 100) {
         try out.appendSlice(allocator, "quatre-vingt");
         if (n == 80) {
@@ -493,9 +564,29 @@ fn appendNumberFr(out: *std.ArrayList(u8), allocator: std.mem.Allocator, n: u64)
             try out.append(allocator, ' ');
         }
         try out.appendSlice(allocator, "cent");
-        if (n % 100 != 0) {
+        if (n % 100 == 0 and n / 100 > 1) {
+            try out.append(allocator, 's');
+        } else if (n % 100 != 0) {
             try out.append(allocator, ' ');
             try appendNumberFr(out, allocator, n % 100);
+        }
+    } else if (n < 1_000_000) {
+        if (n / 1000 > 1) {
+            try appendNumberFr(out, allocator, n / 1000);
+            try out.append(allocator, ' ');
+        }
+        try out.appendSlice(allocator, "mille");
+        if (n % 1000 != 0) {
+            try out.append(allocator, ' ');
+            try appendNumberFr(out, allocator, n % 1000);
+        }
+    } else if (n < 1_000_000_000) {
+        const mil = n / 1_000_000;
+        try appendNumberFr(out, allocator, mil);
+        try out.appendSlice(allocator, if (mil == 1) " million" else " millions");
+        if (n % 1_000_000 != 0) {
+            try out.append(allocator, ' ');
+            try appendNumberFr(out, allocator, n % 1_000_000);
         }
     } else {
         var buf: [32]u8 = undefined;
@@ -524,10 +615,20 @@ pub fn splitClauses(allocator: std.mem.Allocator, text: []const u8, max_chars: u
         const too_long = (i - start >= max_chars and text[i] == ' ');
 
         if (is_end_punct or is_mid_punct or too_long) {
+            var has_q = (text[i] == '?');
+            var has_ex = (text[i] == '!');
+            if (is_end_punct) {
+                // Consume consecutive end punctuation (`...`, `?!`, `!!!`) as a single clause boundary
+                while (i + 1 < text.len and (text[i + 1] == '.' or text[i + 1] == '!' or text[i + 1] == '?')) {
+                    i += 1;
+                    if (text[i] == '?') has_q = true;
+                    if (text[i] == '!') has_ex = true;
+                }
+            }
             const end_pos = if (is_end_punct or is_mid_punct) i + 1 else i;
             const trimmed = std.mem.trim(u8, text[start..end_pos], " \t\r\n");
             if (trimmed.len > 0) {
-                const inton: Intonation = if (text[i] == '?') .interrogative else if (text[i] == '!') .exclamative else if (is_end_punct) .declarative else .continuation;
+                const inton: Intonation = if (has_q) .interrogative else if (has_ex) .exclamative else if (is_end_punct) .declarative else .continuation;
                 const pause: u32 = if (is_end_punct) 260 else if (is_mid_punct) 160 else 60;
                 try list.append(allocator, .{
                     .text = try allocator.dupe(u8, trimmed),
@@ -571,6 +672,65 @@ test "normalizeText expands numbers, ordinals, currency, times, decimals, and Ro
     try std.testing.expect(std.mem.indexOf(u8, w7, "nineteen ninety eight") != null);
     try std.testing.expect(std.mem.indexOf(u8, w7, "minus five degrees Celsius") != null);
     try std.testing.expect(std.mem.indexOf(u8, w7, "twenty four kilohertz") != null);
+
+    // Billions, >1000 ordinals, fractions, FR/DE large numbers, localized currency, and abbrev word boundary
+    const big_en = try normalizeText(a, "2000000000 gold, 1001st scout, 3/4 full, -16dB.", .en);
+    defer a.free(big_en);
+    try std.testing.expect(std.mem.indexOf(u8, big_en, "two billion") != null);
+    try std.testing.expect(std.mem.indexOf(u8, big_en, "one thousand first") != null);
+    try std.testing.expect(std.mem.indexOf(u8, big_en, "three quarters") != null);
+    try std.testing.expect(std.mem.indexOf(u8, big_en, "minus sixteen decibels") != null);
+
+    const big_fr = try normalizeText(a, "COM. 2000 hommes et €12,50!", .fr);
+    defer a.free(big_fr);
+    try std.testing.expect(std.mem.startsWith(u8, big_fr, "COM."));
+    try std.testing.expect(std.mem.indexOf(u8, big_fr, "deux mille hommes") != null);
+    try std.testing.expect(std.mem.indexOf(u8, big_fr, "douze euros et cinquante centimes") != null);
+
+    const big_de = try normalizeText(a, "1000000 Siedler, 25km, €5,20", .de);
+    defer a.free(big_de);
+    try std.testing.expect(std.mem.indexOf(u8, big_de, "eine Million") != null);
+    try std.testing.expect(std.mem.indexOf(u8, big_de, "fünfundzwanzig Kilometer") != null);
+    try std.testing.expect(std.mem.indexOf(u8, big_de, "fünf Euro und zwanzig Cent") != null);
+
+    const clauses = try splitClauses(a, "Wait... what?! Really!!!", 200);
+    defer {
+        for (clauses) |c| a.free(c.text);
+        a.free(clauses);
+    }
+    try std.testing.expectEqual(@as(usize, 3), clauses.len);
+    try std.testing.expectEqualStrings("Wait...", clauses[0].text);
+    try std.testing.expectEqual(Intonation.interrogative, clauses[1].intonation);
+    try std.testing.expectEqual(Intonation.exclamative, clauses[2].intonation);
+}
+
+fn matchFraction(num: u64, denom: u64, locale: Locale) ?[]const u8 {
+    if (num == 1 and denom == 2) return switch (locale) {
+        .en => "one half",
+        .de => "ein halb",
+        .fr => "un demi",
+    };
+    if (num == 1 and denom == 3) return switch (locale) {
+        .en => "one third",
+        .de => "ein Drittel",
+        .fr => "un tiers",
+    };
+    if (num == 2 and denom == 3) return switch (locale) {
+        .en => "two thirds",
+        .de => "zwei Drittel",
+        .fr => "deux tiers",
+    };
+    if (num == 1 and denom == 4) return switch (locale) {
+        .en => "one quarter",
+        .de => "ein Viertel",
+        .fr => "un quart",
+    };
+    if (num == 3 and denom == 4) return switch (locale) {
+        .en => "three quarters",
+        .de => "drei Viertel",
+        .fr => "trois quarts",
+    };
+    return null;
 }
 
 fn appendYearEn(out: *std.ArrayList(u8), allocator: std.mem.Allocator, year: u64) !void {
@@ -597,18 +757,54 @@ fn appendYearEn(out: *std.ArrayList(u8), allocator: std.mem.Allocator, year: u64
 }
 
 fn matchUnitSuffix(s: []const u8, singular: bool, locale: Locale) ?AbbrevMatch {
-    if (locale != .en) return null;
     const UnitKV = struct { k: []const u8, sing: []const u8, plur: []const u8 };
-    const units = [_]UnitKV{
+    const en_units = [_]UnitKV{
+        .{ .k = "GHz", .sing = "gigahertz", .plur = "gigahertz" },
+        .{ .k = "MHz", .sing = "megahertz", .plur = "megahertz" },
         .{ .k = "kHz", .sing = "kilohertz", .plur = "kilohertz" },
         .{ .k = "Hz", .sing = "hertz", .plur = "hertz" },
+        .{ .k = "mph", .sing = "mile per hour", .plur = "miles per hour" },
         .{ .k = "km", .sing = "kilometer", .plur = "kilometers" },
+        .{ .k = "cm", .sing = "centimeter", .plur = "centimeters" },
+        .{ .k = "mm", .sing = "millimeter", .plur = "millimeters" },
         .{ .k = "kg", .sing = "kilogram", .plur = "kilograms" },
+        .{ .k = "mg", .sing = "milligram", .plur = "milligrams" },
+        .{ .k = "ml", .sing = "milliliter", .plur = "milliliters" },
         .{ .k = "ms", .sing = "millisecond", .plur = "milliseconds" },
+        .{ .k = "dB", .sing = "decibel", .plur = "decibels" },
+        .{ .k = "KB", .sing = "kilobyte", .plur = "kilobytes" },
         .{ .k = "MB", .sing = "megabyte", .plur = "megabytes" },
         .{ .k = "GB", .sing = "gigabyte", .plur = "gigabytes" },
+        .{ .k = "TB", .sing = "terabyte", .plur = "terabytes" },
         .{ .k = "\xc2\xb0C", .sing = "degree Celsius", .plur = "degrees Celsius" },
         .{ .k = "\xc2\xb0F", .sing = "degree Fahrenheit", .plur = "degrees Fahrenheit" },
+    };
+    const de_units = [_]UnitKV{
+        .{ .k = "kHz", .sing = "Kilohertz", .plur = "Kilohertz" },
+        .{ .k = "Hz", .sing = "Hertz", .plur = "Hertz" },
+        .{ .k = "km", .sing = "Kilometer", .plur = "Kilometer" },
+        .{ .k = "kg", .sing = "Kilogramm", .plur = "Kilogramm" },
+        .{ .k = "ms", .sing = "Millisekunde", .plur = "Millisekunden" },
+        .{ .k = "dB", .sing = "Dezibel", .plur = "Dezibel" },
+        .{ .k = "MB", .sing = "Megabyte", .plur = "Megabyte" },
+        .{ .k = "GB", .sing = "Gigabyte", .plur = "Gigabyte" },
+        .{ .k = "\xc2\xb0C", .sing = "Grad Celsius", .plur = "Grad Celsius" },
+    };
+    const fr_units = [_]UnitKV{
+        .{ .k = "kHz", .sing = "kilohertz", .plur = "kilohertz" },
+        .{ .k = "Hz", .sing = "hertz", .plur = "hertz" },
+        .{ .k = "km", .sing = "kilomètre", .plur = "kilomètres" },
+        .{ .k = "kg", .sing = "kilogramme", .plur = "kilogrammes" },
+        .{ .k = "ms", .sing = "milliseconde", .plur = "millisecondes" },
+        .{ .k = "dB", .sing = "décibel", .plur = "décibels" },
+        .{ .k = "MB", .sing = "mégaoctet", .plur = "mégaoctets" },
+        .{ .k = "GB", .sing = "gigaoctet", .plur = "gigaoctets" },
+        .{ .k = "\xc2\xb0C", .sing = "degré Celsius", .plur = "degrés Celsius" },
+    };
+    const units: []const UnitKV = switch (locale) {
+        .en => &en_units,
+        .de => &de_units,
+        .fr => &fr_units,
     };
     for (units) |u| {
         if (std.mem.startsWith(u8, s, u.k)) {
