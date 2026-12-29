@@ -66,15 +66,17 @@ fn printHelp(out: *std.Io.Writer) !void {
         \\zig-tts — Pure-Zig Voice Creation & Hybrid TTS Engine
         \\
         \\Commands:
-        \\  tts speak <text|--stdin> [opts]        Synthesize speech to WAV/FLAC/ADPCM/PCM or --play
-        \\      --voice/-v <id|file>  -o <out>  --format/-f wav|wav_f32|flac|adpcm|pcm|pcm_f32
+        \\  tts speak <text|--stdin> [opts]        Synthesize speech to WAV/FLAC/AIFF/ADPCM/PCM or --play
+        \\      --voice/-v <id|file>  -o <out>  --format/-f wav|wav_f32|flac|aiff|adpcm|pcm|pcm_f32
         \\      --locale en|de|fr  --style <name>  --speed <f>  --pitch <st>
         \\      --sample-rate/-r <Hz>  --seed <n>  --engine auto|kokoro|vits|formant
-        \\      --no-fx  --strict-markup  --play
+        \\      --no-fx  --strict-markup  --stats  --play
         \\  tts phonemize <text> [--locale en|de|fr] Print pure-Zig IPA transcription without synthesis
         \\  tts voice list [--pack <p>] [-q <q>]   List all 30 built-in voices (18 default + 12 Settlers III)
         \\  tts voice audition <id|file> [--play]  Synthesize a quick sample line for a voice
         \\  tts voice inspect <id|file> [--summary] Print voice JSON recipe or compact summary
+        \\  tts voice diff <voiceA> <voiceB>       Compare two voices (prosody, traits, FX, style cosine similarity)
+        \\  tts voice validate <file>              Validate a .voice.json recipe or SHA-256 .zvoice pack
         \\  tts voice blend --from id:w... [opts]  Create a custom SLERP-blended .zvoice pack
         \\      --name <n> -o <out.zvoice> --pitch <st> --rate <f> --formant-shift <f>
         \\      --age/--depth/--warmth/--rasp/--breathiness <f> --reverb <preset> --divine --locale en|de|fr
@@ -135,6 +137,7 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     var seed: u64 = 1;
     var apply_fx: bool = true;
     var strict_markup: bool = false;
+    var show_stats: bool = false;
     var eng_pref: tts.voice.Voice.EnginePreference = .auto;
     var play_audio: bool = false;
     var stdin_buf: std.ArrayList(u8) = .empty;
@@ -177,6 +180,8 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
             apply_fx = false;
         } else if (std.mem.eql(u8, a, "--strict-markup")) {
             strict_markup = true;
+        } else if (std.mem.eql(u8, a, "--stats")) {
+            show_stats = true;
         } else if (std.mem.eql(u8, a, "--play")) {
             play_audio = true;
         } else if (std.mem.eql(u8, a, "--stdin") or std.mem.eql(u8, a, "-")) {
@@ -232,6 +237,15 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
         @tagName(res.engine_used),
         res.ipa,
     });
+    if (show_stats) {
+        const st = tts.fx.master.analyzePcm(res.samples, res.sample_rate);
+        try out.print("stats: rms={d:.1} dBFS, peak={d:.1} dBFS, clipped={d}, silence={d:.1}%\n", .{
+            st.rms_db,
+            st.peak_db,
+            st.clipped_samples,
+            st.silence_ratio * 100.0,
+        });
+    }
 
     if (play_audio) {
         const builtin = @import("builtin");
@@ -357,6 +371,62 @@ fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
         const json = try tts.voice.pack.writeVoiceJson(gpa, &v);
         defer gpa.free(json);
         try out.writeAll(json);
+        return;
+    }
+
+    if (std.mem.eql(u8, sub, "validate") and args.len >= 2) {
+        const raw = try readFileAll(gpa, io, args[1]);
+        defer gpa.free(raw);
+        var v = try engine.loadVoiceBytes(raw);
+        defer v.deinit(gpa);
+        const kind: []const u8 = if (tts.voice.pack.isZvoice(raw)) "zvoice (SHA-256 verified)" else "voice.json";
+        try out.print("valid {s}: id={s}, name={s}, locale={s}, style_rows={d}, vits_embed={d}, styles={d}\n", .{
+            kind,
+            v.id,
+            v.name,
+            v.locale.code(),
+            v.style_rows,
+            v.vits_embed.len,
+            v.styles.len,
+        });
+        return;
+    }
+
+    if (std.mem.eql(u8, sub, "diff") and args.len >= 3) {
+        var va = try loadVoiceAuto(gpa, io, &engine, args[1]);
+        defer va.deinit(gpa);
+        var vb = try loadVoiceAuto(gpa, io, &engine, args[2]);
+        defer vb.deinit(gpa);
+        const sim: f32 = if (va.styleForLength(0)) |sa| (if (vb.styleForLength(0)) |sb| tts.voice.blend.cosineSimilarity(sa, sb) else 0.0) else 0.0;
+        try out.print(
+            "Voice Diff: {s} vs {s}\n" ++
+                "  locale:        {s:<14} | {s}\n" ++
+                "  base_f0_hz:    {d:<14.1} | {d:.1}\n" ++
+                "  speaking_rate: {d:<14.2} | {d:.2}\n" ++
+                "  pitch_st:      {d:<14.2} | {d:.2}\n" ++
+                "  formant_shift: {d:<14.2} | {d:.2}\n" ++
+                "  depth/warmth:  {d:.2}/{d:<9.2} | {d:.2}/{d:.2}\n" ++
+                "  rasp/breath:   {d:.2}/{d:<9.2} | {d:.2}/{d:.2}\n" ++
+                "  reverb/lufs:   {s} ({d:.1}) | {s} ({d:.1})\n" ++
+                "  style_cosine:  {d:.4}\n",
+            .{
+                va.id,                      vb.id,
+                va.locale.code(),           vb.locale.code(),
+                va.formant.base_f0_hz,      vb.formant.base_f0_hz,
+                va.prosody.speaking_rate,   vb.prosody.speaking_rate,
+                va.prosody.pitch_semitones, vb.prosody.pitch_semitones,
+                va.prosody.formant_shift,   vb.prosody.formant_shift,
+                va.traits.depth,            va.traits.warmth,
+                vb.traits.depth,            vb.traits.warmth,
+                va.traits.rasp,             va.traits.breathiness,
+                vb.traits.rasp,             vb.traits.breathiness,
+                @tagName(va.fx.reverb_preset),
+                va.fx.loudness_lufs,
+                @tagName(vb.fx.reverb_preset),
+                vb.fx.loudness_lufs,
+                sim,
+            },
+        );
         return;
     }
 
@@ -492,7 +562,7 @@ fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
         return;
     }
 
-    try out.print("Unknown voice subcommand: {s} (expected: list, audition, inspect, blend, clone, pack)\n", .{sub});
+    try out.print("Unknown voice subcommand: {s} (expected: list, audition, inspect, diff, validate, blend, clone, pack)\n", .{sub});
     return error.UnknownSubcommand;
 }
 

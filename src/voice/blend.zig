@@ -145,6 +145,25 @@ pub fn applyTraitSculpting(style: *[style_dim]f32, traits: voice_mod.Traits) voi
     }
 }
 
+/// Cosine similarity in `[-1.0, +1.0]` between two style vectors (returns `0.0` if empty or zero-norm).
+pub fn cosineSimilarity(a: []const f32, b: []const f32) f32 {
+    const n = @min(a.len, b.len);
+    if (n == 0) return 0.0;
+    var dot: f64 = 0.0;
+    var na: f64 = 0.0;
+    var nb: f64 = 0.0;
+    for (0..n) |i| {
+        const av: f64 = a[i];
+        const bv: f64 = b[i];
+        dot += av * bv;
+        na += av * av;
+        nb += bv * bv;
+    }
+    const den = @sqrt(na * nb);
+    if (den <= 1e-12) return 0.0;
+    return @floatCast(math.clamp(dot / den, -1.0, 1.0));
+}
+
 /// Deterministic synthetic baseline style vector for a named voice when external Kokoro `.bin`
 /// voice embeddings are not loaded (ensures reproducible blending & sculpting tests offline).
 pub fn deterministicBaseStyle(voice_id: []const u8) [style_dim]f32 {
@@ -193,4 +212,6 @@ test "SLERP blend endpoints match source vectors exactly" {
         .{ .vec = &neg_a, .timbre_weight = 0.5, .prosody_weight = 0.5 },
     }, .slerp, &anti);
     for (anti) |x| try std.testing.expect(math.isFinite(x));
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), cosineSimilarity(&a, &a), 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, -1.0), cosineSimilarity(&a, &neg_a), 1e-5);
 }
