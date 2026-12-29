@@ -106,30 +106,69 @@ pub fn blendStyleVectors(
     blendSubspace(items, half_dim, half_dim, true, mode, out[half_dim..style_dim]);
 }
 
-/// Apply deterministic orthogonal trait-direction perturbations to a 256-dim style vector while
-/// preserving its subspace L2 norm (keeps sculpted voices strictly on the natural voice manifold).
+const trait_seeds = [5]u64{
+    0x1001_a6e0, // age
+    0x2002_de97, // depth
+    0x3003_fa12, // warmth
+    0x4004_1a59, // rasp
+    0x5005_b1ea, // breathiness
+};
+
+/// Build a 5x128 Gram-Schmidt orthonormal basis at compile time so sculpting sliders
+/// (`age`, `depth`, `warmth`, `rasp`, `breathiness`) have strictly zero cross-talk.
+fn buildOrthonormalBasis(comptime half_offset: usize) [5][half_dim]f32 {
+    @setEvalBranchQuota(80_000);
+    var basis: [5][half_dim]f32 = undefined;
+    for (0..5) |k| {
+        var x: u64 = trait_seeds[k] ^ (@as(u64, half_offset) *% 0x9e37_79b9_7f4a_7c15);
+        for (0..half_dim) |i| {
+            // SplitMix64 deterministic uniform [-1, 1]
+            x +%= 0x9e37_79b9_7f4a_7c15;
+            var z = x;
+            z = (z ^ (z >> 30)) *% 0xbf58_476d_1ce4_e5b9;
+            z = (z ^ (z >> 27)) *% 0x94d0_49bb_1331_11eb;
+            z = z ^ (z >> 31);
+            const u: f64 = @as(f64, @floatFromInt(z >> 11)) * (1.0 / 9007199254740992.0);
+            basis[k][i] = @floatCast(u * 2.0 - 1.0);
+        }
+        // Modified Gram-Schmidt orthogonalization against previous vectors
+        for (0..k) |j| {
+            var dot: f64 = 0.0;
+            for (0..half_dim) |i| dot += @as(f64, basis[k][i]) * @as(f64, basis[j][i]);
+            for (0..half_dim) |i| basis[k][i] -= @floatCast(dot * @as(f64, basis[j][i]));
+        }
+        var sq: f64 = 0.0;
+        for (0..half_dim) |i| sq += @as(f64, basis[k][i]) * @as(f64, basis[k][i]);
+        const inv_n: f32 = @floatCast(1.0 / @sqrt(sq));
+        for (0..half_dim) |i| basis[k][i] *= inv_n;
+    }
+    return basis;
+}
+
+pub const trait_basis_timbre: [5][half_dim]f32 = buildOrthonormalBasis(0);
+pub const trait_basis_prosody: [5][half_dim]f32 = buildOrthonormalBasis(1);
+
+/// Apply deterministic Gram-Schmidt orthonormal trait-direction perturbations to a 256-dim
+/// style vector while preserving its subspace L2 norms (zero slider cross-talk).
 pub fn applyTraitSculpting(style: *[style_dim]f32, traits: voice_mod.Traits) void {
-    const coeffs = [_]struct { val: f32, seed: u64, strength: f32 }{
-        .{ .val = math.clamp(traits.age, -1.0, 1.0), .seed = 0x1001_a6e0, .strength = 0.14 },
-        .{ .val = math.clamp(traits.depth, -1.0, 1.0), .seed = 0x2002_de97, .strength = 0.18 },
-        .{ .val = math.clamp(traits.warmth, -1.0, 1.0), .seed = 0x3003_fa12, .strength = 0.14 },
-        .{ .val = math.clamp(traits.rasp, 0.0, 1.0), .seed = 0x4004_1a59, .strength = 0.12 },
-        .{ .val = math.clamp(traits.breathiness, 0.0, 1.0), .seed = 0x5005_b1ea, .strength = 0.12 },
+    const coeffs = [5]struct { val: f32, strength: f32 }{
+        .{ .val = math.clamp(traits.age, -1.0, 1.0), .strength = 0.14 },
+        .{ .val = math.clamp(traits.depth, -1.0, 1.0), .strength = 0.18 },
+        .{ .val = math.clamp(traits.warmth, -1.0, 1.0), .strength = 0.14 },
+        .{ .val = math.clamp(traits.rasp, 0.0, 1.0), .strength = 0.12 },
+        .{ .val = math.clamp(traits.breathiness, 0.0, 1.0), .strength = 0.12 },
     };
 
     const orig_n0 = vecNorm(style[0..half_dim]);
     const orig_n1 = vecNorm(style[half_dim..style_dim]);
     if (orig_n0 < 1e-8 and orig_n1 < 1e-8) return;
 
-    for (coeffs) |c| {
+    for (coeffs, 0..) |c, k| {
         if (@abs(c.val) < 1e-4) continue;
-        var prng = std.Random.DefaultPrng.init(c.seed);
-        var dir: [style_dim]f32 = undefined;
-        for (&dir) |*d| d.* = prng.random().float(f32) * 2.0 - 1.0;
-        const d0 = vecNorm(dir[0..half_dim]);
-        const d1 = vecNorm(dir[half_dim..style_dim]);
-        for (0..half_dim) |i| style[i] += (dir[i] / @max(d0, 1e-6)) * orig_n0 * c.val * c.strength;
-        for (half_dim..style_dim) |i| style[i] += (dir[i] / @max(d1, 1e-6)) * orig_n1 * c.val * (c.strength * 0.6);
+        const scale0 = orig_n0 * c.val * c.strength;
+        const scale1 = orig_n1 * c.val * (c.strength * 0.6);
+        for (0..half_dim) |i| style[i] += trait_basis_timbre[k][i] * scale0;
+        for (0..half_dim) |i| style[half_dim + i] += trait_basis_prosody[k][i] * scale1;
     }
 
     // Re-normalize subspaces back to original L2 norms
@@ -214,4 +253,15 @@ test "SLERP blend endpoints match source vectors exactly" {
     for (anti) |x| try std.testing.expect(math.isFinite(x));
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), cosineSimilarity(&a, &a), 1e-5);
     try std.testing.expectApproxEqAbs(@as(f32, -1.0), cosineSimilarity(&a, &neg_a), 1e-5);
+
+    // Verify Gram-Schmidt trait basis is strictly orthonormal (zero cross-talk between traits)
+    for (0..5) |i| {
+        try std.testing.expectApproxEqAbs(@as(f32, 1.0), vecNorm(&trait_basis_timbre[i]), 1e-5);
+        try std.testing.expectApproxEqAbs(@as(f32, 1.0), vecNorm(&trait_basis_prosody[i]), 1e-5);
+        for (0..5) |j| {
+            if (i == j) continue;
+            try std.testing.expectApproxEqAbs(@as(f32, 0.0), cosineSimilarity(&trait_basis_timbre[i], &trait_basis_timbre[j]), 1e-5);
+            try std.testing.expectApproxEqAbs(@as(f32, 0.0), cosineSimilarity(&trait_basis_prosody[i], &trait_basis_prosody[j]), 1e-5);
+        }
+    }
 }
