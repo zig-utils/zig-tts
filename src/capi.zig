@@ -437,6 +437,14 @@ export fn ztts_voice_pack_v1(voice: ?*const VoiceHandle, out_bytes: ?*?[*]u8, ou
     return .ok;
 }
 
+export fn ztts_voice_similarity_v1(voice_a: ?*const VoiceHandle, voice_b: ?*const VoiceHandle) f32 {
+    const va = voice_a orelse return 0.0;
+    const vb = voice_b orelse return 0.0;
+    const sa = va.voice.styleForLength(0) orelse return 0.0;
+    const sb = vb.voice.styleForLength(0) orelse return 0.0;
+    return tts.voice.blend.cosineSimilarity(sa, sb);
+}
+
 export fn ztts_voice_destroy_v1(voice: ?*VoiceHandle) void {
     const vh = voice orelse return;
     vh.voice.deinit(cAlloc());
@@ -533,6 +541,16 @@ export fn ztts_audio_rtf_v1(audio: ?*const AudioHandle) f64 {
     return ah.result.rtf;
 }
 
+export fn ztts_audio_engine_v1(audio: ?*const AudioHandle) u32 {
+    const ah = audio orelse return 0;
+    return switch (ah.result.engine_used) {
+        .auto => 0,
+        .kokoro => 1,
+        .vits => 2,
+        .formant => 3,
+    };
+}
+
 export fn ztts_audio_encode_v1(audio: ?*const AudioHandle, format: u32, out_bytes: ?*?[*]u8, out_len: ?*usize) Status {
     const ah = audio orelse return .invalid_argument;
     const ob = out_bytes orelse return .invalid_argument;
@@ -547,6 +565,7 @@ export fn ztts_audio_encode_v1(audio: ?*const AudioHandle, format: u32, out_byte
         3 => .wav_adpcm,
         4 => .pcm_s16,
         5 => .pcm_f32,
+        6 => .aiff,
         else => return .unsupported,
     };
     const bytes = ah.result.encode(cAlloc(), fmt) catch |err| {
@@ -661,6 +680,8 @@ test "C ABI lifecycle: create engine, load Settlers III Jupiter, blend, pack, sy
     try std.testing.expect(wav_len > 44);
     try std.testing.expect(ztts_audio_true_peak_db_v1(aud) <= -0.95);
     try std.testing.expect(ztts_audio_rtf_v1(aud) >= 0.0);
+    try std.testing.expectEqual(@as(u32, 3), ztts_audio_engine_v1(aud));
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), ztts_voice_similarity_v1(jupiter, jupiter), 1e-5);
 
     var json_ptr: ?[*]u8 = null;
     var json_len: usize = 0;

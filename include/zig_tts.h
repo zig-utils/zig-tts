@@ -42,7 +42,8 @@ typedef enum ztts_audio_format_t {
   ZTTS_FORMAT_FLAC = 2,
   ZTTS_FORMAT_WAV_ADPCM = 3,
   ZTTS_FORMAT_PCM_S16 = 4,
-  ZTTS_FORMAT_PCM_F32 = 5
+  ZTTS_FORMAT_PCM_F32 = 5,
+  ZTTS_FORMAT_AIFF = 6
 } ztts_audio_format_t;
 
 typedef struct ztts_engine ztts_engine_t;
@@ -147,6 +148,7 @@ ztts_status_t ztts_render_dialogue_srt_v1(
     size_t *out_srt_len);
 ztts_status_t ztts_voice_to_json_v1(const ztts_voice_t *voice, uint8_t **out_json, size_t *out_len);
 ztts_status_t ztts_voice_pack_v1(const ztts_voice_t *voice, uint8_t **out_bytes, size_t *out_len);
+float ztts_voice_similarity_v1(const ztts_voice_t *voice_a, const ztts_voice_t *voice_b);
 void ztts_voice_destroy_v1(ztts_voice_t *voice);
 
 ztts_status_t ztts_synthesize_v1(
@@ -180,6 +182,7 @@ const char *ztts_audio_ipa_v1(const ztts_audio_t *audio);
 float ztts_audio_lufs_v1(const ztts_audio_t *audio);
 float ztts_audio_true_peak_db_v1(const ztts_audio_t *audio);
 double ztts_audio_rtf_v1(const ztts_audio_t *audio);
+ztts_engine_kind_t ztts_audio_engine_v1(const ztts_audio_t *audio);
 ztts_status_t ztts_audio_encode_v1(
     const ztts_audio_t *audio,
     ztts_audio_format_t format,

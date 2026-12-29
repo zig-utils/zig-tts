@@ -59,6 +59,7 @@ const symbols = {
   ztts_render_dialogue_srt_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_to_json_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_pack_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+  ztts_voice_similarity_v1: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.f32 },
   ztts_voice_destroy_v1: { args: [FFIType.ptr], returns: FFIType.void },
   ztts_synthesize_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_synthesize_stream_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
@@ -68,6 +69,7 @@ const symbols = {
   ztts_audio_lufs_v1: { args: [FFIType.ptr], returns: FFIType.f32 },
   ztts_audio_true_peak_db_v1: { args: [FFIType.ptr], returns: FFIType.f32 },
   ztts_audio_rtf_v1: { args: [FFIType.ptr], returns: FFIType.f64 },
+  ztts_audio_engine_v1: { args: [FFIType.ptr], returns: FFIType.u32 },
   ztts_audio_encode_v1: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_bytes_free_v1: { args: [FFIType.ptr, FFIType.u64], returns: FFIType.void },
   ztts_audio_destroy_v1: { args: [FFIType.ptr], returns: FFIType.void },
@@ -91,6 +93,7 @@ export const Format = {
   adpcm: 3,
   pcmS16: 4,
   pcmF32: 5,
+  aiff: 6,
 } as const
 
 export type AudioFormatName = keyof typeof Format
@@ -255,6 +258,9 @@ export class Voice {
     lib.symbols.ztts_bytes_free_v1(p, len)
     return str
   }
+  similarityTo(other: Voice): number {
+    return lib.symbols.ztts_voice_similarity_v1(this.#handle, other.handle)
+  }
   dispose(): void {
     if (this.#handle) {
       lib.symbols.ztts_voice_destroy_v1(this.#handle)
@@ -282,6 +288,10 @@ export class SynthesizedAudio {
   }
   get rtf(): number {
     return lib.symbols.ztts_audio_rtf_v1(this.#handle)
+  }
+  get engine(): keyof typeof EngineKind {
+    const code = lib.symbols.ztts_audio_engine_v1(this.#handle)
+    return code === 1 ? 'kokoro' : code === 2 ? 'vits' : code === 3 ? 'formant' : 'auto'
   }
   get ipa(): string {
     const p = lib.symbols.ztts_audio_ipa_v1(this.#handle)

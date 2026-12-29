@@ -61,6 +61,14 @@ int main(void) {
 
   if (ztts_audio_true_peak_db_v1(audio) > -0.5f) return 15;
   if (ztts_audio_rtf_v1(audio) < 0.0) return 16;
+  if (ztts_audio_engine_v1(audio) != ZTTS_ENGINE_FORMANT) return 18;
+  if (ztts_voice_similarity_v1(jupiter, jupiter) < 0.99f) return 19;
+
+  uint8_t *aiff = NULL;
+  size_t aiff_len = 0;
+  if (ztts_audio_encode_v1(audio, ZTTS_FORMAT_AIFF, &aiff, &aiff_len) != ZTTS_OK || !aiff || aiff_len < 44) return 20;
+  if (memcmp(aiff, "FORM", 4) != 0) return 21;
+  ztts_bytes_free_v1(aiff, aiff_len);
 
   uint8_t *vjson = NULL;
   size_t vjson_len = 0;
