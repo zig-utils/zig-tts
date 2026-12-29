@@ -84,7 +84,7 @@ const AntiResonator = struct {
 const TimedPhone = struct {
     target: phonemes.PhonemeTarget,
     end_target: ?phonemes.PhonemeTarget = null, // Non-null for diphthongs (glides target -> end_target)
-    stressed: bool,
+    stress_level: u8 = 0, // 0 = unstressed, 1 = secondary (ˌ), 2 = primary (ˈ)
     nasalized: bool = false,
     dur_samples: usize,
 };
@@ -158,15 +158,19 @@ pub fn synthesizeSegments(
         var phones: std.ArrayList(TimedPhone) = .empty;
         defer phones.deinit(allocator);
 
-        var next_stressed = false;
+        var next_stress: u8 = 0;
         var ci: usize = 0;
         while (ci < cps.items.len) : (ci += 1) {
             const cp = cps.items[ci];
             if (cp == 'ˈ') {
-                next_stressed = true;
+                next_stress = 2;
                 continue;
             }
-            if (cp == 'ˌ' or cp == '.' or cp == 0x032F) continue; // secondary stress / syllable dot / non-syllabic
+            if (cp == 'ˌ') {
+                next_stress = @max(next_stress, 1);
+                continue;
+            }
+            if (cp == '.' or cp == 0x032F) continue; // syllable dot / non-syllabic
             if (cp == 0x0303 and phones.items.len > 0) {
                 // Combining tilde -> French nasal vowel (ɑ̃, ɛ̃, ɔ̃, œ̃)
                 phones.items[phones.items.len - 1].nasalized = true;
@@ -176,46 +180,68 @@ pub fn synthesizeSegments(
                 phones.items[phones.items.len - 1].dur_samples = @intFromFloat(@as(f32, @floatFromInt(phones.items[phones.items.len - 1].dur_samples)) * 1.38);
                 continue;
             }
-            // Coalesce IPA affricates (`tʃ` -> `ʧ`, `dʒ` -> `ʤ`, `ts` -> `ʦ`) for crisp single-release articulation
-            if (ci + 1 < cps.items.len and ((cp == 't' and cps.items[ci + 1] == 'ʃ') or (cp == 'd' and cps.items[ci + 1] == 'ʒ') or (cp == 't' and cps.items[ci + 1] == 's'))) {
-                const aff_cp: u21 = if (cp == 'd') 'ʤ' else if (cps.items[ci + 1] == 's') 'ʦ' else 'ʧ';
-                if (phonemes.targetForCodepoint(aff_cp)) |tgt| {
-                    const dur_samp: usize = @max(64, @as(usize, @intFromFloat(tgt.dur_ms / speed * sr_f / 1000.0)));
-                    try phones.append(allocator, .{ .target = tgt, .stressed = next_stressed, .dur_samples = dur_samp });
-                    ci += 1;
-                    continue;
+            // Coalesce IPA affricates (`tʃ` -> `ʧ`, `dʒ` -> `ʤ`, `ts` -> `ʦ`, `dz` -> `ʣ`) for crisp single-release articulation
+            if (ci + 1 < cps.items.len) {
+                const nxt = cps.items[ci + 1];
+                const aff_opt: ?u21 = if (cp == 't' and nxt == 'ʃ')
+                    'ʧ'
+                else if (cp == 'd' and nxt == 'ʒ')
+                    'ʤ'
+                else if (cp == 't' and nxt == 's')
+                    'ʦ'
+                else if (cp == 'd' and nxt == 'z')
+                    'ʣ'
+                else
+                    null;
+                if (aff_opt) |aff_cp| {
+                    if (phonemes.targetForCodepoint(aff_cp)) |tgt| {
+                        const dur_samp: usize = @max(64, @as(usize, @intFromFloat(tgt.dur_ms / speed * sr_f / 1000.0)));
+                        try phones.append(allocator, .{ .target = tgt, .stress_level = next_stress, .dur_samples = dur_samp });
+                        ci += 1;
+                        continue;
+                    }
                 }
             }
             if (phonemes.targetForCodepoint(cp)) |tgt| {
                 // Coalesce diphthongs into one gliding phone
                 if (tgt.is_vowel and ci + 1 < cps.items.len and isDiphthongPair(cp, cps.items[ci + 1])) {
                     if (phonemes.targetForCodepoint(cps.items[ci + 1])) |end_tgt| {
-                        const stress_dur: f32 = if (next_stressed) 1.24 * seg.emphasis else 1.0;
+                        const stress_dur: f32 = switch (next_stress) {
+                            2 => 1.24 * seg.emphasis,
+                            1 => 1.09 * @max(seg.emphasis * 0.95, 0.9),
+                            else => 1.0,
+                        };
                         const dur_ms = (tgt.dur_ms + end_tgt.dur_ms * 0.72) * stress_dur / speed;
                         const dur_samp: usize = @max(96, @as(usize, @intFromFloat(dur_ms * sr_f / 1000.0)));
                         try phones.append(allocator, .{
                             .target = tgt,
                             .end_target = end_tgt,
-                            .stressed = next_stressed,
+                            .stress_level = next_stress,
                             .nasalized = tgt.is_nasal,
                             .dur_samples = dur_samp,
                         });
-                        next_stressed = false;
+                        next_stress = 0;
                         ci += 1;
                         continue;
                     }
                 }
-                const stress_dur: f32 = if (next_stressed and tgt.is_vowel) 1.22 * seg.emphasis else 1.0;
+                const stress_dur: f32 = if (!tgt.is_vowel)
+                    1.0
+                else switch (next_stress) {
+                    2 => 1.22 * seg.emphasis,
+                    1 => 1.08,
+                    else => 1.0,
+                };
                 const is_punct_silence = (tgt.av == 0.0 and tgt.af == 0.0 and tgt.ah == 0.0);
                 const dur_ms = if (is_punct_silence) tgt.dur_ms * pause_scale / speed else tgt.dur_ms * stress_dur / speed;
                 const dur_samp: usize = @max(64, @as(usize, @intFromFloat(dur_ms * sr_f / 1000.0)));
                 try phones.append(allocator, .{
                     .target = tgt,
-                    .stressed = next_stressed,
+                    .stress_level = next_stress,
                     .nasalized = tgt.is_nasal,
                     .dur_samples = dur_samp,
                 });
-                if (tgt.is_vowel) next_stressed = false;
+                if (tgt.is_vowel) next_stress = 0;
             }
         }
 
@@ -297,10 +323,13 @@ pub fn synthesizeSegments(
                     const r = u_clause / 0.06;
                     f0_mod *= 0.94 + 0.06 * (0.5 * (1.0 - @cos(math.pi * r)));
                 }
-                if (p.stressed and p.target.is_vowel) {
-                    f0_mod += 0.14 * params.expressiveness * seg.emphasis * @sin(math.pi * u_phone);
-                    vibrato_phase += 2.0 * math.pi * 5.2 / sr_f;
-                    f0_mod += 0.006 * params.expressiveness * @sin(vibrato_phase) * @sin(math.pi * u_phone);
+                if (p.stress_level > 0 and p.target.is_vowel) {
+                    const f0_boost: f32 = if (p.stress_level == 2) 0.14 * seg.emphasis else 0.06;
+                    f0_mod += f0_boost * params.expressiveness * @sin(math.pi * u_phone);
+                    if (p.stress_level == 2) {
+                        vibrato_phase += 2.0 * math.pi * 5.2 / sr_f;
+                        f0_mod += 0.006 * params.expressiveness * @sin(vibrato_phase) * @sin(math.pi * u_phone);
+                    }
                 }
                 switch (seg.intonation) {
                     .interrogative => {
@@ -367,8 +396,10 @@ pub fn synthesizeSegments(
                     0.0;
 
                 // Voiced cascade branch with rhythmic stress prominence & anticipatory nasal coarticulation
-                const stress_gain: f32 = if (p.stressed and p.target.is_vowel)
+                const stress_gain: f32 = if (p.target.is_vowel and p.stress_level == 2)
                     1.0 + 0.18 * math.clamp(seg.emphasis, 0.5, 1.8) * @sin(math.pi * u_phone)
+                else if (p.target.is_vowel and p.stress_level == 1)
+                    1.0 + 0.08 * @sin(math.pi * u_phone)
                 else
                     1.0;
                 const g_in = src.nextSample(.{
