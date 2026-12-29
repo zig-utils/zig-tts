@@ -286,8 +286,12 @@ pub fn synthesizeSegments(
                     }
                 }
 
-                // Prosody F0 contour: declination + stress accent + 5.2 Hz micro-vibrato + terminal intonation
+                // Prosody F0 contour: gentle onset scoop + declination + stress accent + 5.2 Hz micro-vibrato + terminal intonation
                 var f0_mod: f32 = 1.0 - 0.14 * u_clause;
+                if (u_clause < 0.06) {
+                    const r = u_clause / 0.06;
+                    f0_mod *= 0.94 + 0.06 * (0.5 * (1.0 - @cos(math.pi * r)));
+                }
                 if (p.stressed and p.target.is_vowel) {
                     f0_mod += 0.14 * params.expressiveness * seg.emphasis * @sin(math.pi * u_phone);
                     vibrato_phase += 2.0 * math.pi * 5.2 / sr_f;
@@ -357,7 +361,11 @@ pub fn synthesizeSegments(
                 else
                     0.0;
 
-                // Voiced cascade branch
+                // Voiced cascade branch with rhythmic stress prominence & anticipatory nasal coarticulation
+                const stress_gain: f32 = if (p.stressed and p.target.is_vowel)
+                    1.0 + 0.18 * math.clamp(seg.emphasis, 0.5, 1.8) * @sin(math.pi * u_phone)
+                else
+                    1.0;
                 const g_in = src.nextSample(.{
                     .f0_hz = f0_now * (1.0 - 0.06 * creak),
                     .open_quotient = params.open_quotient,
@@ -366,12 +374,18 @@ pub fn synthesizeSegments(
                     .shimmer = math.clamp(params.shimmer + 0.05 * creak, 0.01, 0.14),
                 });
                 const asp_in = src.nextNoise() * ah * 0.26;
-                var voiced = g_in * av + asp_in;
+                var voiced = g_in * av * stress_gain + asp_in;
                 for (0..5) |k| voiced = cascade[k].process(voiced);
                 // Keep anti-resonator delay line continuously updated to prevent clicks on nasal onset
                 const notched = nasal_zero.process(voiced);
-                if (p.nasalized) {
-                    voiced = voiced * 0.35 + notched * 0.65;
+                const nasal_mix: f32 = if (p.nasalized)
+                    0.65
+                else if (p.target.is_vowel and next_tgt.is_nasal and u_phone > 0.65)
+                    0.30 * ((u_phone - 0.65) / 0.35)
+                else
+                    0.0;
+                if (nasal_mix > 0.0) {
+                    voiced = voiced * (1.0 - nasal_mix) + notched * nasal_mix;
                 }
 
                 // Parallel frication branch (dual-band shaping on sibilants >= 4 kHz)
