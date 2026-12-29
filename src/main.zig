@@ -67,16 +67,25 @@ fn printHelp(out: *std.Io.Writer) !void {
         \\
         \\Commands:
         \\  tts speak <text|--stdin> [opts]        Synthesize speech to WAV/FLAC/ADPCM/PCM or --play
+        \\      --voice/-v <id|file>  -o <out>  --format/-f wav|wav_f32|flac|adpcm|pcm|pcm_f32
+        \\      --locale en|de|fr  --style <name>  --speed <f>  --pitch <st>
+        \\      --sample-rate/-r <Hz>  --seed <n>  --engine auto|kokoro|vits|formant
+        \\      --no-fx  --strict-markup  --play
         \\  tts phonemize <text> [--locale en|de|fr] Print pure-Zig IPA transcription without synthesis
-        \\  tts voice list                         List all 12 default + 12 Settlers III built-in voices
-        \\  tts voice inspect <id|file>    Print voice JSON recipe
-        \\  tts voice blend --from id:w... Create a custom SLERP-blended .zvoice pack
-        \\  tts voice clone --ref in.wav   Clone a custom .zvoice from a 3-15s WAV recording
-        \\  tts voice pack <in.json>       Pack a .voice.json recipe into binary .zvoice
-        \\  tts batch <manifest.json> [--force] [--vtt] Compile a game voice pack incrementally (SHA-256 cached)
-        \\  tts dialogue <script.json> -o scene.wav [--vtt scene.vtt] Render a stereo multi-speaker dialogue scene
-        \\  tts studio [--port 8765]               Launch the local Voice Designer Studio web UI
-        \\  tts serve  [--port 8080]               Start the OpenAI-compatible HTTP TTS server
+        \\  tts voice list [--pack <p>] [-q <q>]   List all 30 built-in voices (18 default + 12 Settlers III)
+        \\  tts voice audition <id|file> [--play]  Synthesize a quick sample line for a voice
+        \\  tts voice inspect <id|file> [--summary] Print voice JSON recipe or compact summary
+        \\  tts voice blend --from id:w... [opts]  Create a custom SLERP-blended .zvoice pack
+        \\      --name <n> -o <out.zvoice> --pitch <st> --rate <f> --formant-shift <f>
+        \\      --age/--depth/--warmth/--rasp/--breathiness <f> --reverb <preset> --divine --locale en|de|fr
+        \\  tts voice clone --ref in.wav [opts]    Clone a custom .zvoice from a WAV/FLAC/OGG/AIFF recording
+        \\  tts voice pack <in.json> -o <out>      Pack a .voice.json recipe into binary .zvoice
+        \\  tts batch <manifest.json> [opts]       Compile a game voice pack incrementally (SHA-256 cached)
+        \\      --force  --vtt  --srt  --workers 1|2  --engine auto|kokoro|vits|formant
+        \\  tts dialogue <script.json> [opts]      Render a stereo multi-speaker dialogue scene
+        \\      -o scene.wav  --format wav|flac|adpcm|pcm  --vtt scene.vtt  --srt scene.srt
+        \\  tts studio [--host 127.0.0.1] [--port 8765] Launch the local Voice Designer Studio web UI
+        \\  tts serve  [--host 127.0.0.1] [--port 8080] Start the OpenAI-compatible HTTP TTS server
         \\  tts models list                        Show neural & built-in model catalog
         \\  tts models get <alias> [--cache dir]   Download a neural model into the local cache
         \\  tts models verify <file>               Compute SHA-256 checksum of a cached model
@@ -122,6 +131,10 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     var style_opt: ?[]const u8 = null;
     var speed: f32 = 0.0;
     var pitch: f32 = 0.0;
+    var sample_rate: u32 = 0;
+    var seed: u64 = 1;
+    var apply_fx: bool = true;
+    var strict_markup: bool = false;
     var eng_pref: tts.voice.Voice.EnginePreference = .auto;
     var play_audio: bool = false;
     var stdin_buf: std.ArrayList(u8) = .empty;
@@ -151,9 +164,19 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
         } else if (std.mem.eql(u8, a, "--pitch") and i + 1 < args.len) {
             i += 1;
             pitch = try std.fmt.parseFloat(f32, args[i]);
+        } else if ((std.mem.eql(u8, a, "--sample-rate") or std.mem.eql(u8, a, "-r")) and i + 1 < args.len) {
+            i += 1;
+            sample_rate = try std.fmt.parseInt(u32, args[i], 10);
+        } else if (std.mem.eql(u8, a, "--seed") and i + 1 < args.len) {
+            i += 1;
+            seed = try std.fmt.parseInt(u64, args[i], 10);
         } else if (std.mem.eql(u8, a, "--engine") and i + 1 < args.len) {
             i += 1;
             eng_pref = tts.voice.Voice.EnginePreference.parse(args[i]);
+        } else if (std.mem.eql(u8, a, "--no-fx")) {
+            apply_fx = false;
+        } else if (std.mem.eql(u8, a, "--strict-markup")) {
+            strict_markup = true;
         } else if (std.mem.eql(u8, a, "--play")) {
             play_audio = true;
         } else if (std.mem.eql(u8, a, "--stdin") or std.mem.eql(u8, a, "-")) {
@@ -186,6 +209,10 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
         .style = style_opt,
         .speed = speed,
         .pitch_semitones = pitch,
+        .sample_rate = sample_rate,
+        .seed = seed,
+        .apply_fx = apply_fx,
+        .strict_markup = strict_markup,
     });
     defer res.deinit(gpa);
 
@@ -194,12 +221,14 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     try writeFileAll(io, out_path, encoded);
 
     const dur_s = @as(f64, @floatFromInt(res.samples.len)) / @as(f64, @floatFromInt(res.sample_rate));
-    try out.print("wrote {s} ({d} bytes, {d:.2}s, {d} Hz, {d:.1} LUFS, engine={s})\nipa: /{s}/\n", .{
+    try out.print("wrote {s} ({d} bytes, {d:.2}s, {d} Hz, {d:.1} LUFS, peak={d:.1} dBFS, rtf={d:.3}, engine={s})\nipa: /{s}/\n", .{
         out_path,
         encoded.len,
         dur_s,
         res.sample_rate,
         res.lufs,
+        res.true_peak_db,
+        res.rtf,
         @tagName(res.engine_used),
         res.ipa,
     });
@@ -354,9 +383,10 @@ fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
         defer comps.deinit(gpa);
         var name: []const u8 = "blended";
         var out_path: []const u8 = "blended.zvoice";
-        var pitch: f32 = 0.0;
-        var reverb: tts.voice.Voice.ReverbPresetKind = .none;
-        var rev_wet: f32 = 0.0;
+        var traits: tts.voice.Voice.Traits = .{};
+        var prosody: tts.voice.Voice.Prosody = .{};
+        var fx: tts.voice.Voice.FxSpec = .{};
+        var locale_opt: ?tts.Locale = null;
 
         var i: usize = 1;
         while (i < args.len) : (i += 1) {
@@ -377,15 +407,45 @@ fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
                 out_path = args[i];
             } else if (std.mem.eql(u8, args[i], "--pitch") and i + 1 < args.len) {
                 i += 1;
-                pitch = try std.fmt.parseFloat(f32, args[i]);
+                prosody.pitch_semitones = try std.fmt.parseFloat(f32, args[i]);
+            } else if (std.mem.eql(u8, args[i], "--rate") and i + 1 < args.len) {
+                i += 1;
+                prosody.speaking_rate = try std.fmt.parseFloat(f32, args[i]);
+            } else if (std.mem.eql(u8, args[i], "--formant-shift") and i + 1 < args.len) {
+                i += 1;
+                prosody.formant_shift = try std.fmt.parseFloat(f32, args[i]);
+            } else if (std.mem.eql(u8, args[i], "--age") and i + 1 < args.len) {
+                i += 1;
+                traits.age = try std.fmt.parseFloat(f32, args[i]);
+            } else if (std.mem.eql(u8, args[i], "--depth") and i + 1 < args.len) {
+                i += 1;
+                traits.depth = try std.fmt.parseFloat(f32, args[i]);
+            } else if (std.mem.eql(u8, args[i], "--warmth") and i + 1 < args.len) {
+                i += 1;
+                traits.warmth = try std.fmt.parseFloat(f32, args[i]);
+            } else if (std.mem.eql(u8, args[i], "--rasp") and i + 1 < args.len) {
+                i += 1;
+                traits.rasp = try std.fmt.parseFloat(f32, args[i]);
+            } else if (std.mem.eql(u8, args[i], "--breathiness") and i + 1 < args.len) {
+                i += 1;
+                traits.breathiness = try std.fmt.parseFloat(f32, args[i]);
             } else if (std.mem.eql(u8, args[i], "--reverb") and i + 1 < args.len) {
                 i += 1;
-                reverb = tts.voice.Voice.ReverbPresetKind.parse(args[i]);
-                rev_wet = 0.20;
+                fx.reverb_preset = tts.voice.Voice.ReverbPresetKind.parse(args[i]);
+                if (fx.reverb_wet == 0.0) fx.reverb_wet = 0.20;
+            } else if (std.mem.eql(u8, args[i], "--reverb-wet") and i + 1 < args.len) {
+                i += 1;
+                fx.reverb_wet = try std.fmt.parseFloat(f32, args[i]);
+            } else if (std.mem.eql(u8, args[i], "--divine")) {
+                fx.divine_enabled = true;
+            } else if (std.mem.eql(u8, args[i], "--locale") and i + 1 < args.len) {
+                i += 1;
+                locale_opt = tts.Locale.parse(args[i]);
             }
         }
-        var v = try engine.blendVoices(name, comps.items, .{}, .{ .pitch_semitones = pitch }, .{ .reverb_preset = reverb, .reverb_wet = rev_wet });
+        var v = try engine.blendVoices(name, comps.items, traits, prosody, fx);
         defer v.deinit(gpa);
+        if (locale_opt) |loc| v.locale = loc;
         const bytes = try tts.voice.pack.writeZvoice(gpa, &v);
         defer gpa.free(bytes);
         try writeFileAll(io, out_path, bytes);
@@ -431,6 +491,9 @@ fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
         });
         return;
     }
+
+    try out.print("Unknown voice subcommand: {s} (expected: list, audition, inspect, blend, clone, pack)\n", .{sub});
+    return error.UnknownSubcommand;
 }
 
 fn cmdPhonemize(gpa: std.mem.Allocator, out: *std.Io.Writer, args: []const []const u8) !void {
@@ -461,6 +524,7 @@ fn cmdBatch(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     var eng_pref: tts.voice.Voice.EnginePreference = .auto;
     var force_rebuild = false;
     var force_vtt = false;
+    var force_srt = false;
     var workers: usize = 2;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -474,6 +538,8 @@ fn cmdBatch(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
             force_rebuild = true;
         } else if (std.mem.eql(u8, args[i], "--vtt")) {
             force_vtt = true;
+        } else if (std.mem.eql(u8, args[i], "--srt")) {
+            force_srt = true;
         }
     }
     const raw = try readFileAll(gpa, io, args[0]);
@@ -481,6 +547,7 @@ fn cmdBatch(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     var manifest = try tts.batch.Pipeline.parseManifest(gpa, raw);
     defer manifest.deinit(gpa);
     if (force_vtt) manifest.emit_vtt = true;
+    if (force_srt) manifest.emit_srt = true;
 
     var engine = try tts.TtsEngine.init(gpa, .{});
     defer engine.deinit();
@@ -498,6 +565,7 @@ fn cmdBatch(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
 fn cmdDialogue(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []const []const u8) !void {
     if (args.len == 0) return error.MissingManifest;
     var out_path: []const u8 = "scene.wav";
+    var fmt_str: ?[]const u8 = null;
     var vtt_path: ?[]const u8 = null;
     var srt_path: ?[]const u8 = null;
     var eng_pref: tts.voice.Voice.EnginePreference = .auto;
@@ -506,6 +574,9 @@ fn cmdDialogue(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []
         if ((std.mem.eql(u8, args[i], "-o") or std.mem.eql(u8, args[i], "--output")) and i + 1 < args.len) {
             i += 1;
             out_path = args[i];
+        } else if ((std.mem.eql(u8, args[i], "-f") or std.mem.eql(u8, args[i], "--format")) and i + 1 < args.len) {
+            i += 1;
+            fmt_str = args[i];
         } else if (std.mem.eql(u8, args[i], "--vtt") and i + 1 < args.len) {
             i += 1;
             vtt_path = args[i];
@@ -525,12 +596,13 @@ fn cmdDialogue(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []
     var engine = try tts.TtsEngine.init(gpa, .{});
     defer engine.deinit();
 
-    var rendered = try tts.batch.Dialogue.renderDialogue(gpa, &engine, &script, eng_pref);
+    var rendered = try tts.batch.Dialogue.renderDialogueWithIo(gpa, io, &engine, &script, eng_pref);
     defer rendered.deinit(gpa);
 
-    const wav = try rendered.encodeWav(gpa);
-    defer gpa.free(wav);
-    try writeFileAll(io, out_path, wav);
+    const fmt = if (fmt_str) |fs| try tts.OutputFormat.parse(fs) else if (std.mem.endsWith(u8, out_path, ".flac")) tts.OutputFormat.flac else if (std.mem.endsWith(u8, out_path, ".pcm")) tts.OutputFormat.pcm_s16 else tts.OutputFormat.wav_s16;
+    const encoded = try rendered.encodeFormat(gpa, fmt);
+    defer gpa.free(encoded);
+    try writeFileAll(io, out_path, encoded);
 
     if (vtt_path) |vp| {
         const vtt = try rendered.renderWebVtt(gpa);
@@ -545,11 +617,12 @@ fn cmdDialogue(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []
 
     const frames = rendered.samples.len / @max(@as(usize, rendered.channels), 1);
     const dur_s = @as(f64, @floatFromInt(frames)) / @as(f64, @floatFromInt(rendered.sample_rate));
-    try out.print("rendered dialogue ({d} turns, {d}ch, {d:.2}s, {d} bytes) -> {s}\n", .{
+    try out.print("rendered dialogue ({d} turns, {d}ch, {d:.2}s, {d} bytes, format={s}) -> {s}\n", .{
         rendered.timings.len,
         rendered.channels,
         dur_s,
-        wav.len,
+        encoded.len,
+        @tagName(fmt),
         out_path,
     });
 }
@@ -649,7 +722,11 @@ fn cmdModels(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []co
         defer gpa.free(gguf);
         try writeFileAll(io, out_path, gguf);
         try out.print("quantized {s} -> {s} ({d} bytes)\n", .{ args[1], out_path, gguf.len });
+        return;
     }
+
+    try out.print("Unknown models subcommand: {s} (expected: list, get, verify, quantize)\n", .{sub});
+    return error.UnknownSubcommand;
 }
 
 fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
