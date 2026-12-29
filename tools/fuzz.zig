@@ -55,8 +55,10 @@ pub fn main(init: std.process.Init) !void {
             } else |_| {}
         } else |_| {}
 
-        // Fuzz .zlex validator & lookup
+        // Fuzz .zlex validator, metadata & lookup
         if (len >= 48 and (iter & 3) == 2) @memcpy(buf[0..4], "ZLEX");
+        _ = tts.g2p.lexicon.ZlexReader.entryCount(buf[0..len]);
+        _ = tts.g2p.lexicon.ZlexReader.locale(buf[0..len]);
         _ = tts.g2p.lexicon.ZlexReader.lookup(buf[0..len], "test");
 
         // Fuzz batch manifest parser
