@@ -33,10 +33,7 @@ pub fn build(b: *std.Build) void {
         .metal = use_metal,
     });
     const audio_dep = b.dependency("audio", .{ .target = target, .optimize = optimize });
-    const regex_dep = b.dependency("regex", .{ .target = target, .optimize = optimize });
-    const cli_dep = b.dependency("cli", .{ .target = target, .optimize = optimize });
     const http_dep = b.dependency("http", .{ .target = target, .optimize = optimize });
-    const mime_dep = b.dependency("mime", .{ .target = target, .optimize = optimize });
 
     // Core pure-Zig library module (`tts`)
     const lib_mod = b.addModule("tts", .{
@@ -50,12 +47,11 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "tensor", .module = tensor_dep.module("tensor") },
             .{ .name = "audio", .module = audio_dep.module("audio") },
-            .{ .name = "regex", .module = regex_dep.module("regex") },
         },
     });
     lib_mod.addOptions("build_options", options);
 
-    // Standalone CLI executable (`tts`) adding zig-cli + zig-http Voice Designer Studio & OpenAI server
+    // Standalone CLI executable (`tts`) adding zig-http Voice Designer Studio & OpenAI server
     const exe_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
@@ -68,9 +64,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "tts", .module = lib_mod },
             .{ .name = "tensor", .module = tensor_dep.module("tensor") },
             .{ .name = "audio", .module = audio_dep.module("audio") },
-            .{ .name = "cli", .module = cli_dep.module("zig_cli") },
             .{ .name = "http", .module = http_dep.module("http") },
-            .{ .name = "mime", .module = mime_dep.module("mime") },
         },
     });
     const exe = b.addExecutable(.{
@@ -123,10 +117,7 @@ pub fn build(b: *std.Build) void {
         const rel_unwind = unwindTables(resolved, true);
         const r_tensor = b.dependency("tensor", .{ .target = resolved, .optimize = .fast, .accelerate = false, .metal = false });
         const r_audio = b.dependency("audio", .{ .target = resolved, .optimize = .fast });
-        const r_regex = b.dependency("regex", .{ .target = resolved, .optimize = .fast });
-        const r_cli = b.dependency("cli", .{ .target = resolved, .optimize = .fast });
         const r_http = b.dependency("http", .{ .target = resolved, .optimize = .fast });
-        const r_mime = b.dependency("mime", .{ .target = resolved, .optimize = .fast });
         const rel_lib = b.createModule(.{
             .root_source_file = b.path("src/lib.zig"),
             .target = resolved,
@@ -138,7 +129,6 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "tensor", .module = r_tensor.module("tensor") },
                 .{ .name = "audio", .module = r_audio.module("audio") },
-                .{ .name = "regex", .module = r_regex.module("regex") },
             },
         });
         rel_lib.addOptions("build_options", rel_options);
@@ -156,9 +146,7 @@ pub fn build(b: *std.Build) void {
                     .{ .name = "tts", .module = rel_lib },
                     .{ .name = "tensor", .module = r_tensor.module("tensor") },
                     .{ .name = "audio", .module = r_audio.module("audio") },
-                    .{ .name = "cli", .module = r_cli.module("zig_cli") },
                     .{ .name = "http", .module = r_http.module("http") },
-                    .{ .name = "mime", .module = r_mime.module("mime") },
                 },
             }),
         });
@@ -194,7 +182,6 @@ pub fn build(b: *std.Build) void {
     const fuzz_optimize: std.lang.Optimize = if (optimize == .debug) .safe else optimize;
     const f_tensor = b.dependency("tensor", .{ .target = target, .optimize = fuzz_optimize, .accelerate = use_accelerate, .metal = use_metal });
     const f_audio = b.dependency("audio", .{ .target = target, .optimize = fuzz_optimize });
-    const f_regex = b.dependency("regex", .{ .target = target, .optimize = fuzz_optimize });
     const fuzz_lib = if (fuzz_optimize == optimize) lib_mod else blk: {
         const m = b.createModule(.{
             .root_source_file = b.path("src/lib.zig"),
@@ -203,7 +190,6 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "tensor", .module = f_tensor.module("tensor") },
                 .{ .name = "audio", .module = f_audio.module("audio") },
-                .{ .name = "regex", .module = f_regex.module("regex") },
             },
         });
         m.addOptions("build_options", options);
@@ -229,7 +215,6 @@ pub fn build(b: *std.Build) void {
     if (b.lazyDependency("bench", .{ .target = target, .optimize = .fast })) |bench_dep| {
         const b_tensor = b.dependency("tensor", .{ .target = target, .optimize = .fast, .accelerate = use_accelerate, .metal = use_metal });
         const b_audio = b.dependency("audio", .{ .target = target, .optimize = .fast });
-        const b_regex = b.dependency("regex", .{ .target = target, .optimize = .fast });
         const bench_lib = b.createModule(.{
             .root_source_file = b.path("src/lib.zig"),
             .target = target,
@@ -241,7 +226,6 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "tensor", .module = b_tensor.module("tensor") },
                 .{ .name = "audio", .module = b_audio.module("audio") },
-                .{ .name = "regex", .module = b_regex.module("regex") },
             },
         });
         bench_lib.addOptions("build_options", options);
