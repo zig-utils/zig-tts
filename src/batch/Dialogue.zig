@@ -101,6 +101,34 @@ pub const DialogueResult = struct {
         }
         return out.toOwnedSlice(allocator);
     }
+
+    /// Render synchronized SubRip (`.srt`) captions (`HH:MM:SS,mmm --> HH:MM:SS,mmm`).
+    pub fn renderSrt(self: *const DialogueResult, allocator: std.mem.Allocator) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(allocator);
+        var buf: [128]u8 = undefined;
+        for (self.timings, 0..) |t, idx| {
+            const s_tot = t.start_ms / 1000;
+            const e_tot = t.end_ms / 1000;
+            const hdr = try std.fmt.bufPrint(&buf, "{d}\n{d:0>2}:{d:0>2}:{d:0>2},{d:0>3} --> {d:0>2}:{d:0>2}:{d:0>2},{d:0>3}\n", .{
+                idx + 1,
+                s_tot / 3600,
+                (s_tot % 3600) / 60,
+                s_tot % 60,
+                t.start_ms % 1000,
+                e_tot / 3600,
+                (e_tot % 3600) / 60,
+                e_tot % 60,
+                t.end_ms % 1000,
+            });
+            try out.appendSlice(allocator, hdr);
+            try out.appendSlice(allocator, t.speaker);
+            try out.appendSlice(allocator, ": ");
+            try out.appendSlice(allocator, t.text);
+            try out.appendSlice(allocator, "\n\n");
+        }
+        return out.toOwnedSlice(allocator);
+    }
 };
 
 pub fn parseScriptJson(allocator: std.mem.Allocator, json_bytes: []const u8) !DialogueScript {
@@ -284,4 +312,9 @@ test "renderDialogue mixes stereo multi-speaker scene with WebVTT speaker tags" 
     defer a.free(vtt);
     try std.testing.expect(std.mem.indexOf(u8, vtt, "<v Jupiter>") != null);
     try std.testing.expect(std.mem.indexOf(u8, vtt, "<v Horus>") != null);
+
+    const srt = try res.renderSrt(a);
+    defer a.free(srt);
+    try std.testing.expect(std.mem.indexOf(u8, srt, "1\n00:00:00,000 -->") != null);
+    try std.testing.expect(std.mem.indexOf(u8, srt, "Jupiter: Rome shall prevail!") != null);
 }

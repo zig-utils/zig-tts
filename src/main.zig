@@ -221,9 +221,30 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
 fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []const []const u8) !void {
     const sub: []const u8 = if (args.len > 0) args[0] else "list";
     if (std.mem.eql(u8, sub, "list")) {
-        for (tts.voice.presets.builtin_presets) |p| {
-            try out.print("{s:<22} [{s}]\n", .{ p.id, p.pack_name });
+        var pack_filter: ?[]const u8 = null;
+        var query_filter: ?[]const u8 = null;
+        var i: usize = 1;
+        while (i < args.len) : (i += 1) {
+            if (std.mem.eql(u8, args[i], "--pack") and i + 1 < args.len) {
+                i += 1;
+                pack_filter = args[i];
+            } else if ((std.mem.eql(u8, args[i], "--filter") or std.mem.eql(u8, args[i], "-q")) and i + 1 < args.len) {
+                i += 1;
+                query_filter = args[i];
+            }
         }
+        var shown: usize = 0;
+        for (tts.voice.presets.builtin_presets) |p| {
+            if (pack_filter) |pf| {
+                if (!containsIgnoreCase(p.pack_name, pf)) continue;
+            }
+            if (query_filter) |qf| {
+                if (!containsIgnoreCase(p.id, qf) and !containsIgnoreCase(p.json, qf)) continue;
+            }
+            try out.print("{s:<22} [{s}]\n", .{ p.id, p.pack_name });
+            shown += 1;
+        }
+        if (shown == 0) try out.print("(no matching voices)\n", .{});
         return;
     }
 
@@ -272,8 +293,38 @@ fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     }
 
     if (std.mem.eql(u8, sub, "inspect") and args.len >= 2) {
+        var summary = false;
+        for (args[2..]) |a| {
+            if (std.mem.eql(u8, a, "--summary") or std.mem.eql(u8, a, "-s")) summary = true;
+        }
         var v = try loadVoiceAuto(gpa, io, &engine, args[1]);
         defer v.deinit(gpa);
+        if (summary) {
+            var norm_sq: f64 = 0.0;
+            for (v.style_vector) |x| norm_sq += @as(f64, x) * @as(f64, x);
+            try out.print(
+                "id:            {s}\nname:          {s}\nlocale:        {s}\nengine:        {s}\nbase_f0_hz:    {d:.1}\nrate / pitch:  {d:.2}x / {d:.1} st (formant {d:.2})\nreverb / lufs: {s} (wet {d:.2}) / {d:.1} LUFS\ndivine_layer:  {}\nstyle_vector:  {d} row(s), {d} floats, L2={d:.3}\nstyles:        {d} named delivery preset(s)\n",
+                .{
+                    v.id,
+                    v.name,
+                    v.locale.code(),
+                    @tagName(v.engine),
+                    v.formant.base_f0_hz,
+                    v.prosody.speaking_rate,
+                    v.prosody.pitch_semitones,
+                    v.prosody.formant_shift,
+                    @tagName(v.fx.reverb_preset),
+                    v.fx.reverb_wet,
+                    v.fx.loudness_lufs,
+                    v.fx.divine_enabled,
+                    v.style_rows,
+                    v.style_vector.len,
+                    @sqrt(norm_sq),
+                    v.styles.len,
+                },
+            );
+            return;
+        }
         const json = try tts.voice.pack.writeVoiceJson(gpa, &v);
         defer gpa.free(json);
         try out.writeAll(json);
@@ -448,6 +499,7 @@ fn cmdDialogue(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []
     if (args.len == 0) return error.MissingManifest;
     var out_path: []const u8 = "scene.wav";
     var vtt_path: ?[]const u8 = null;
+    var srt_path: ?[]const u8 = null;
     var eng_pref: tts.voice.Voice.EnginePreference = .auto;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -457,6 +509,9 @@ fn cmdDialogue(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []
         } else if (std.mem.eql(u8, args[i], "--vtt") and i + 1 < args.len) {
             i += 1;
             vtt_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--srt") and i + 1 < args.len) {
+            i += 1;
+            srt_path = args[i];
         } else if (std.mem.eql(u8, args[i], "--engine") and i + 1 < args.len) {
             i += 1;
             eng_pref = tts.voice.Voice.EnginePreference.parse(args[i]);
@@ -481,6 +536,11 @@ fn cmdDialogue(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []
         const vtt = try rendered.renderWebVtt(gpa);
         defer gpa.free(vtt);
         try writeFileAll(io, vp, vtt);
+    }
+    if (srt_path) |sp| {
+        const srt = try rendered.renderSrt(gpa);
+        defer gpa.free(srt);
+        try writeFileAll(io, sp, srt);
     }
 
     const frames = rendered.samples.len / @max(@as(usize, rendered.channels), 1);
@@ -590,6 +650,16 @@ fn cmdModels(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []co
         try writeFileAll(io, out_path, gguf);
         try out.print("quantized {s} -> {s} ({d} bytes)\n", .{ args[1], out_path, gguf.len });
     }
+}
+
+fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len == 0) return true;
+    if (needle.len > haystack.len) return false;
+    var i: usize = 0;
+    while (i + needle.len <= haystack.len) : (i += 1) {
+        if (std.ascii.eqlIgnoreCase(haystack[i .. i + needle.len], needle)) return true;
+    }
+    return false;
 }
 
 test {

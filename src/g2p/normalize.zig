@@ -46,10 +46,44 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
             }
         }
 
-        // Normalize typographic symbols
+        // Normalize typographic symbols & UTF-8 smart punctuation
         if (std.mem.startsWith(u8, input[i..], "->")) {
             try out.appendSlice(allocator, ", ");
             i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, input[i..], "\xe2\x80\x94") or std.mem.startsWith(u8, input[i..], "\xe2\x80\x93")) {
+            // em-dash (—) or en-dash (–) -> natural clause pause
+            try out.appendSlice(allocator, ", ");
+            i += 3;
+            continue;
+        }
+        if (std.mem.startsWith(u8, input[i..], "\xe2\x80\x99") or std.mem.startsWith(u8, input[i..], "\xe2\x80\x98")) {
+            // smart single quotes (‘ ’) -> ASCII apostrophe
+            try out.append(allocator, '\'');
+            i += 3;
+            continue;
+        }
+        if (std.mem.startsWith(u8, input[i..], "\xe2\x80\x9c") or std.mem.startsWith(u8, input[i..], "\xe2\x80\x9d")) {
+            // smart double quotes (“ ”) -> ASCII quote
+            try out.append(allocator, '"');
+            i += 3;
+            continue;
+        }
+        if (std.mem.startsWith(u8, input[i..], "\xe2\x80\xa6")) {
+            // ellipsis (…)
+            try out.appendSlice(allocator, "...");
+            i += 3;
+            continue;
+        }
+        if (input[i] == '-' and i + 1 < input.len and std.ascii.isDigit(input[i + 1]) and (i == 0 or !std.ascii.isAlphanumeric(input[i - 1]))) {
+            if (out.items.len > 0 and !std.ascii.isWhitespace(out.items[out.items.len - 1])) try out.append(allocator, ' ');
+            try out.appendSlice(allocator, switch (locale) {
+                .en => "minus ",
+                .de => "minus ",
+                .fr => "moins ",
+            });
+            i += 1;
             continue;
         }
         if (input[i] == '&') {
@@ -99,6 +133,7 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
             var j = i;
             var whole: u64 = 0;
             var digits: usize = 0;
+            var had_comma = false;
             var ok_num = true;
             while (j < input.len) : (j += 1) {
                 if (std.ascii.isDigit(input[j])) {
@@ -109,6 +144,7 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
                     }
                     digits += 1;
                 } else if (input[j] == ',' and j + 3 < input.len and std.ascii.isDigit(input[j + 1]) and std.ascii.isDigit(input[j + 2]) and std.ascii.isDigit(input[j + 3])) {
+                    had_comma = true;
                     continue;
                 } else {
                     break;
@@ -164,13 +200,22 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
                     is_percent = true;
                     j += 1;
                 }
-                try appendNumber(&out, allocator, whole, locale);
+                const unit_opt = if (!is_percent) matchUnitSuffix(input[j..], whole == 1, locale) else null;
+                if (locale == .en and !had_comma and !is_percent and unit_opt == null and digits == 4 and whole >= 1600 and whole <= 2099) {
+                    try appendYearEn(&out, allocator, whole);
+                } else {
+                    try appendNumber(&out, allocator, whole, locale);
+                }
                 if (is_percent) {
                     try out.appendSlice(allocator, switch (locale) {
                         .en => " percent",
                         .de => " Prozent",
                         .fr => " pour cent",
                     });
+                } else if (unit_opt) |u| {
+                    try out.append(allocator, ' ');
+                    try out.appendSlice(allocator, u.expanded);
+                    j += u.consumed;
                 }
                 i = j;
                 continue;
@@ -237,10 +282,19 @@ fn matchAbbrev(s: []const u8, locale: Locale) ?AbbrevMatch {
     const en_table = [_]KV{
         .{ .k = "Mr.", .v = "Mister" },
         .{ .k = "Mrs.", .v = "Missus" },
+        .{ .k = "Ms.", .v = "Miz" },
         .{ .k = "Dr.", .v = "Doctor" },
+        .{ .k = "Prof.", .v = "Professor" },
+        .{ .k = "Capt.", .v = "Captain" },
+        .{ .k = "Cmdr.", .v = "Commander" },
+        .{ .k = "Gen.", .v = "General" },
+        .{ .k = "Lt.", .v = "Lieutenant" },
+        .{ .k = "Sgt.", .v = "Sergeant" },
         .{ .k = "St.", .v = "Saint" },
         .{ .k = "vs.", .v = "versus" },
         .{ .k = "etc.", .v = "et cetera" },
+        .{ .k = "e.g.", .v = "for example" },
+        .{ .k = "i.e.", .v = "that is" },
     };
     const de_table = [_]KV{
         .{ .k = "z.B.", .v = "zum Beispiel" },
@@ -509,4 +563,59 @@ test "normalizeText expands numbers, ordinals, currency, times, decimals, and Ro
     const fr = try normalizeText(a, "15 tâches", .fr);
     defer a.free(fr);
     try std.testing.expectEqualStrings("quinze tâches", fr);
+
+    const w7 = try normalizeText(a, "Capt. Marcus marched 20km in 1998 — -5°C and 24kHz!", .en);
+    defer a.free(w7);
+    try std.testing.expect(std.mem.indexOf(u8, w7, "Captain Marcus") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w7, "twenty kilometers") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w7, "nineteen ninety eight") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w7, "minus five degrees Celsius") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w7, "twenty four kilohertz") != null);
+}
+
+fn appendYearEn(out: *std.ArrayList(u8), allocator: std.mem.Allocator, year: u64) !void {
+    if (year >= 2000 and year <= 2009) {
+        try out.appendSlice(allocator, "two thousand");
+        if (year > 2000) {
+            try out.append(allocator, ' ');
+            try appendNumberEn(out, allocator, year - 2000);
+        }
+        return;
+    }
+    const hi = year / 100;
+    const lo = year % 100;
+    try appendNumberEn(out, allocator, hi);
+    if (lo == 0) {
+        try out.appendSlice(allocator, " hundred");
+    } else if (lo < 10) {
+        try out.appendSlice(allocator, " oh ");
+        try appendNumberEn(out, allocator, lo);
+    } else {
+        try out.append(allocator, ' ');
+        try appendNumberEn(out, allocator, lo);
+    }
+}
+
+fn matchUnitSuffix(s: []const u8, singular: bool, locale: Locale) ?AbbrevMatch {
+    if (locale != .en) return null;
+    const UnitKV = struct { k: []const u8, sing: []const u8, plur: []const u8 };
+    const units = [_]UnitKV{
+        .{ .k = "kHz", .sing = "kilohertz", .plur = "kilohertz" },
+        .{ .k = "Hz", .sing = "hertz", .plur = "hertz" },
+        .{ .k = "km", .sing = "kilometer", .plur = "kilometers" },
+        .{ .k = "kg", .sing = "kilogram", .plur = "kilograms" },
+        .{ .k = "ms", .sing = "millisecond", .plur = "milliseconds" },
+        .{ .k = "MB", .sing = "megabyte", .plur = "megabytes" },
+        .{ .k = "GB", .sing = "gigabyte", .plur = "gigabytes" },
+        .{ .k = "\xc2\xb0C", .sing = "degree Celsius", .plur = "degrees Celsius" },
+        .{ .k = "\xc2\xb0F", .sing = "degree Fahrenheit", .plur = "degrees Fahrenheit" },
+    };
+    for (units) |u| {
+        if (std.mem.startsWith(u8, s, u.k)) {
+            if (s.len == u.k.len or !std.ascii.isAlphabetic(s[u.k.len])) {
+                return .{ .consumed = u.k.len, .expanded = if (singular) u.sing else u.plur };
+            }
+        }
+    }
+    return null;
 }

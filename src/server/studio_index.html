@@ -50,6 +50,7 @@
         <h2 style="margin:0;">Voices &amp; Cast</h2>
         <button id="btnRandom" class="chip" title="Randomize creative character traits">🎲 Surprise Me</button>
       </div>
+      <input id="voiceSearch" type="text" placeholder="Filter 30 voices (settlers, de, fr...)" style="margin-bottom:8px;font-size:12px;" />
       <div id="voiceList" class="voice-list"></div>
     </section>
 
@@ -305,8 +306,10 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
     }
 
     function renderList() {
+      const q = ($('voiceSearch').value || '').trim().toLowerCase();
       $('voiceList').innerHTML = '';
       for (const v of voices) {
+        if (q && !(v.name.toLowerCase().includes(q) || v.id.toLowerCase().includes(q) || (v.locale || '').toLowerCase().includes(q) || (v.description || '').toLowerCase().includes(q))) continue;
         const b = document.createElement('button');
         b.className = 'voice-btn' + (v.id === activeId ? ' active' : '');
         b.innerHTML = `<strong>${v.name}</strong><small>${v.id} &middot; ${v.locale}</small>`;
@@ -314,6 +317,7 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
         $('voiceList').appendChild(b);
       }
     }
+    $('voiceSearch').addEventListener('input', renderList);
 
     async function playWavResponse(res, label) {
       const ipa = res.headers.get('X-TTS-IPA') || '';
