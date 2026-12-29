@@ -31,7 +31,8 @@ pub const builtin_presets = [_]PresetEntry{
         \\ "identity":{"blend":[{"voice":"bm_george","weight":0.65},{"voice":"am_michael","weight":0.35}],"traits":{"age":0.25,"depth":0.35,"warmth":0.45,"rasp":0.08,"expressiveness":1.15}},
         \\ "prosody":{"speaking_rate":0.95,"pitch_semitones":-1.0,"formant_shift":0.97,"pause_scale":1.08},
         \\ "formant":{"base_f0_hz":112,"open_quotient":0.56},
-        \\ "fx":{"eq":[{"type":"low_shelf","freq_hz":140,"gain_db":2.0,"q":0.7},{"type":"peak","freq_hz":2800,"gain_db":1.5,"q":1.2}],"reverb":{"preset":"small_room","wet":0.08,"predelay_ms":10},"loudness_lufs":-16.0}}
+        \\ "fx":{"eq":[{"type":"low_shelf","freq_hz":140,"gain_db":2.0,"q":0.7},{"type":"peak","freq_hz":2800,"gain_db":1.5,"q":1.2}],"reverb":{"preset":"small_room","wet":0.08,"predelay_ms":10},"loudness_lufs":-16.0},
+        \\ "styles":{"welcoming":{"speaking_rate":0.95,"expressiveness":1.15},"solemn":{"speaking_rate":0.86,"pitch_semitones":-2.0,"expressiveness":0.95},"triumphant":{"speaking_rate":1.00,"pitch_semitones":0.5,"expressiveness":1.40},"whisper":{"speaking_rate":0.88,"pitch_semitones":-0.5,"expressiveness":0.80}}}
         ,
     },
     .{
@@ -42,7 +43,8 @@ pub const builtin_presets = [_]PresetEntry{
         \\ "identity":{"blend":[{"voice":"af_heart","weight":0.60},{"voice":"af_bella","weight":0.40}],"traits":{"age":-0.10,"depth":-0.10,"warmth":0.20,"expressiveness":1.05}},
         \\ "prosody":{"speaking_rate":1.02,"pitch_semitones":0.0,"formant_shift":1.00},
         \\ "formant":{"base_f0_hz":205,"open_quotient":0.60},
-        \\ "fx":{"eq":[{"type":"peak","freq_hz":3200,"gain_db":3.0,"q":1.4}],"reverb":{"preset":"none","wet":0.0},"loudness_lufs":-14.0}}
+        \\ "fx":{"eq":[{"type":"peak","freq_hz":3200,"gain_db":3.0,"q":1.4}],"reverb":{"preset":"none","wet":0.0},"loudness_lufs":-14.0},
+        \\ "styles":{"urgent":{"speaking_rate":1.12,"pitch_semitones":1.0,"expressiveness":1.35},"celebrating":{"speaking_rate":1.06,"pitch_semitones":0.8,"expressiveness":1.35}}}
         ,
     },
     .{
@@ -53,7 +55,8 @@ pub const builtin_presets = [_]PresetEntry{
         \\ "identity":{"blend":[{"voice":"am_adam","weight":0.55},{"voice":"am_michael","weight":0.45}],"traits":{"depth":0.25,"warmth":0.25,"rasp":0.05,"expressiveness":1.10}},
         \\ "prosody":{"speaking_rate":1.00,"pitch_semitones":-0.5,"formant_shift":0.98},
         \\ "formant":{"base_f0_hz":124,"open_quotient":0.55},
-        \\ "fx":{"loudness_lufs":-16.0}}
+        \\ "fx":{"loudness_lufs":-16.0},
+        \\ "styles":{"commanding":{"speaking_rate":0.96,"pitch_semitones":-1.5,"expressiveness":1.25},"urgent":{"speaking_rate":1.10,"pitch_semitones":0.5,"expressiveness":1.35},"solemn":{"speaking_rate":0.88,"pitch_semitones":-1.5,"expressiveness":0.95}}}
         ,
     },
     .{
@@ -64,7 +67,8 @@ pub const builtin_presets = [_]PresetEntry{
         \\ "identity":{"blend":[{"voice":"af_nova","weight":0.55},{"voice":"bf_emma","weight":0.45}],"traits":{"warmth":0.30,"expressiveness":1.15}},
         \\ "prosody":{"speaking_rate":1.00,"pitch_semitones":0.0,"formant_shift":1.02},
         \\ "formant":{"base_f0_hz":215,"open_quotient":0.60},
-        \\ "fx":{"loudness_lufs":-16.0}}
+        \\ "fx":{"loudness_lufs":-16.0},
+        \\ "styles":{"commanding":{"speaking_rate":0.96,"pitch_semitones":-1.5,"expressiveness":1.25},"urgent":{"speaking_rate":1.10,"pitch_semitones":0.5,"expressiveness":1.35},"solemn":{"speaking_rate":0.88,"pitch_semitones":-1.5,"expressiveness":0.95}}}
         ,
     },
     .{
@@ -97,7 +101,8 @@ pub const builtin_presets = [_]PresetEntry{
         \\ "identity":{"blend":[{"voice":"am_onyx","weight":0.75},{"voice":"am_fenrir","weight":0.25}],"traits":{"age":0.20,"depth":0.55,"warmth":-0.10,"rasp":0.20,"expressiveness":1.20}},
         \\ "prosody":{"speaking_rate":0.98,"pitch_semitones":-1.5,"formant_shift":0.95},
         \\ "formant":{"base_f0_hz":106,"open_quotient":0.50},
-        \\ "fx":{"eq":[{"type":"peak","freq_hz":2800,"gain_db":3.0,"q":1.3}],"compressor":{"threshold_db":-20,"ratio":4.0},"reverb":{"preset":"small_room","wet":0.06},"loudness_lufs":-15.0}}
+        \\ "fx":{"eq":[{"type":"peak","freq_hz":2800,"gain_db":3.0,"q":1.3}],"compressor":{"threshold_db":-20,"ratio":4.0},"reverb":{"preset":"small_room","wet":0.06},"loudness_lufs":-15.0},
+        \\ "styles":{"commanding":{"speaking_rate":0.94,"pitch_semitones":-2.2,"expressiveness":1.30},"urgent":{"speaking_rate":1.10,"pitch_semitones":0.0,"expressiveness":1.40},"triumphant":{"speaking_rate":1.02,"pitch_semitones":-0.5,"expressiveness":1.45}}}
         ,
     },
     .{
@@ -207,7 +212,8 @@ pub const builtin_presets = [_]PresetEntry{
         \\ "identity":{"traits":{"age":0.25,"depth":0.30,"warmth":0.45,"expressiveness":1.15}},
         \\ "prosody":{"speaking_rate":0.95,"pitch_semitones":-1.0,"formant_shift":0.97},
         \\ "formant":{"base_f0_hz":114,"open_quotient":0.56},
-        \\ "fx":{"eq":[{"type":"low_shelf","freq_hz":150,"gain_db":2.0,"q":0.7}],"reverb":{"preset":"small_room","wet":0.08},"loudness_lufs":-16.0}}
+        \\ "fx":{"eq":[{"type":"low_shelf","freq_hz":150,"gain_db":2.0,"q":0.7}],"reverb":{"preset":"small_room","wet":0.08},"loudness_lufs":-16.0},
+        \\ "styles":{"solemn":{"speaking_rate":0.86,"pitch_semitones":-2.0,"expressiveness":0.95},"triumphant":{"speaking_rate":1.02,"pitch_semitones":0.5,"expressiveness":1.35}}}
         ,
     },
     .{
@@ -218,7 +224,8 @@ pub const builtin_presets = [_]PresetEntry{
         \\ "identity":{"blend":[{"voice":"ff_siwis","weight":1.0}],"traits":{"age":0.15,"warmth":0.40,"expressiveness":1.15}},
         \\ "prosody":{"speaking_rate":0.96,"pitch_semitones":0.0,"formant_shift":1.00},
         \\ "formant":{"base_f0_hz":198,"open_quotient":0.60},
-        \\ "fx":{"eq":[{"type":"low_shelf","freq_hz":180,"gain_db":1.5,"q":0.7}],"reverb":{"preset":"small_room","wet":0.08},"loudness_lufs":-16.0}}
+        \\ "fx":{"eq":[{"type":"low_shelf","freq_hz":180,"gain_db":1.5,"q":0.7}],"reverb":{"preset":"small_room","wet":0.08},"loudness_lufs":-16.0},
+        \\ "styles":{"solemn":{"speaking_rate":0.88,"pitch_semitones":-1.0,"expressiveness":0.95},"triumphant":{"speaking_rate":1.02,"pitch_semitones":0.5,"expressiveness":1.35}}}
         ,
     },
 
@@ -362,25 +369,42 @@ pub const builtin_presets = [_]PresetEntry{
     },
 };
 
-/// Resolve standard OpenAI TTS voice aliases (`alloy`, `echo`, `fable`, `onyx`, `nova`,
-/// `shimmer`, `ash`, `coral`, `sage`) transparently so drop-in OpenAI SDK clients work with zero changes.
+pub const VoiceAlias = struct {
+    alias: [:0]const u8,
+    target_id: [:0]const u8,
+};
+
+/// Canonical OpenAI TTS voice aliases (`alloy`, `echo`, `fable`, `onyx`, `nova`, `shimmer`,
+/// `ash`, `coral`, `sage`, `ballad`, `verse`, `marin`, `cedar`) mapped onto built-in presets.
+pub const openai_aliases = [_]VoiceAlias{
+    .{ .alias = "alloy", .target_id = "hero_female" },
+    .{ .alias = "echo", .target_id = "hero_male" },
+    .{ .alias = "fable", .target_id = "narrator" },
+    .{ .alias = "onyx", .target_id = "commander" },
+    .{ .alias = "nova", .target_id = "announcer" },
+    .{ .alias = "shimmer", .target_id = "ethereal_oracle" },
+    .{ .alias = "ash", .target_id = "elder_sage" },
+    .{ .alias = "coral", .target_id = "merchant" },
+    .{ .alias = "sage", .target_id = "scholar" },
+    .{ .alias = "ballad", .target_id = "elder_sage" },
+    .{ .alias = "verse", .target_id = "royal_herald" },
+    .{ .alias = "marin", .target_id = "hero_female" },
+    .{ .alias = "cedar", .target_id = "hero_male" },
+};
+
+/// Resolve standard OpenAI TTS voice aliases transparently so drop-in OpenAI SDK clients work
+/// with zero changes.
 pub fn resolveAlias(id: []const u8) []const u8 {
-    if (std.ascii.eqlIgnoreCase(id, "alloy")) return "hero_female";
-    if (std.ascii.eqlIgnoreCase(id, "echo")) return "hero_male";
-    if (std.ascii.eqlIgnoreCase(id, "fable")) return "narrator";
-    if (std.ascii.eqlIgnoreCase(id, "onyx")) return "commander";
-    if (std.ascii.eqlIgnoreCase(id, "nova")) return "announcer";
-    if (std.ascii.eqlIgnoreCase(id, "shimmer")) return "ethereal_oracle";
-    if (std.ascii.eqlIgnoreCase(id, "ash")) return "elder_sage";
-    if (std.ascii.eqlIgnoreCase(id, "coral")) return "merchant";
-    if (std.ascii.eqlIgnoreCase(id, "sage")) return "scholar";
+    for (openai_aliases) |a| {
+        if (std.ascii.eqlIgnoreCase(id, a.alias)) return a.target_id;
+    }
     return id;
 }
 
 pub fn loadBuiltin(allocator: std.mem.Allocator, raw_id: []const u8) !?Voice {
     const id = resolveAlias(raw_id);
     for (builtin_presets) |p| {
-        if (std.mem.eql(u8, p.id, id)) {
+        if (std.ascii.eqlIgnoreCase(p.id, id)) {
             var v = try pack.parseVoiceJson(allocator, p.json);
             errdefer v.deinit(allocator);
             // Populate deterministic baseline style vector from blend + traits (overridden when Kokoro voice bank is loaded)
@@ -424,4 +448,9 @@ test "all 30 built-in presets (18 default + 12 Settlers III) parse cleanly" {
         try std.testing.expectEqualStrings(p.id, v.id);
         try std.testing.expectEqual(@as(usize, 1), v.style_rows);
     }
+    // Case-insensitive lookup + OpenAI alias resolution
+    var upper = (try loadBuiltin(a, "Settlers.Jupiter")) orelse return error.TestUnexpectedResult;
+    defer upper.deinit(a);
+    try std.testing.expectEqualStrings("settlers.jupiter", upper.id);
+    try std.testing.expectEqualStrings("royal_herald", resolveAlias("verse"));
 }
