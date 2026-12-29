@@ -423,7 +423,9 @@ pub const KokoroModel = struct {
     }
 
     fn tryLoadF32St(allocator: std.mem.Allocator, parsed: *const tensor.formats.safetensors.ParsedSafetensors, name: []const u8, dst: *[]f32) !bool {
-        if (parsed.get(name) == null) return false;
+        const e = parsed.get(name) orelse return false;
+        if (e.numel() == 0) return false;
+        if (dst.*.len > 0 and e.numel() != dst.*.len) return false;
         const vals = try parsed.readF32Alloc(allocator, name);
         if (dst.*.len > 0) allocator.free(dst.*);
         dst.* = vals;
@@ -485,12 +487,20 @@ pub const KokoroModel = struct {
 
         // Detect dimensions & populate BERT / ALBERT weights if shapes match
         if (parsed.get("bert.embeddings.word_embeddings.weight")) |e| {
-            if (e.shape.len == 2 and e.shape[0] <= 512 and e.shape[1] == m.hp.plbert_embed) {
-                _ = try tryLoadF32St(allocator, &parsed, "bert.embeddings.word_embeddings.weight", &m.tok_emb);
+            if (e.shape.len == 2 and e.shape[0] > 0 and e.shape[0] <= 512 and e.shape[1] == m.hp.plbert_embed) {
+                const vals = try parsed.readF32Alloc(allocator, "bert.embeddings.word_embeddings.weight");
+                if (m.tok_emb.len > 0) allocator.free(m.tok_emb);
+                m.tok_emb = vals;
                 m.hp.n_token = e.shape[0];
             }
         }
-        _ = try tryLoadF32St(allocator, &parsed, "bert.embeddings.position_embeddings.weight", &m.pos_emb);
+        if (parsed.get("bert.embeddings.position_embeddings.weight")) |e| {
+            if (e.shape.len == 2 and e.shape[0] > 0 and e.shape[1] == m.hp.plbert_embed) {
+                const vals = try parsed.readF32Alloc(allocator, "bert.embeddings.position_embeddings.weight");
+                if (m.pos_emb.len > 0) allocator.free(m.pos_emb);
+                m.pos_emb = vals;
+            }
+        }
         _ = try tryLoadWmSt(allocator, &parsed, "bert.embeddings.embedding_hidden_mapping_in.weight", m.hp.plbert_hidden, m.hp.plbert_embed, &m.emb_proj_w);
         _ = try tryLoadF32St(allocator, &parsed, "bert.embeddings.embedding_hidden_mapping_in.bias", &m.emb_proj_b);
 
@@ -562,10 +572,10 @@ pub const KokoroModel = struct {
             if (v == .u32) m.hp.n_token = v.u32;
         }
         if (parsed.tensors.get("bert.embeddings.word_embeddings.weight")) |info| {
-            if (info.n_dims == 2) {
+            if (info.n_dims == 2 and info.ne[0] == m.hp.plbert_embed and info.ne[1] > 0 and info.ne[1] <= 512) {
+                const vals = try parsed.readF32Alloc(allocator, "bert.embeddings.word_embeddings.weight");
                 allocator.free(m.tok_emb);
-                m.tok_emb = try parsed.readF32Alloc(allocator, "bert.embeddings.word_embeddings.weight");
-                m.hp.plbert_embed = info.ne[0];
+                m.tok_emb = vals;
                 m.hp.n_token = info.ne[1];
             }
         }
@@ -594,9 +604,11 @@ pub const KokoroModel = struct {
         style_256: []const f32,
         params: SynthParams,
     ) ![]f32 {
-        if (tokens.len == 0 or tokens.len > 512 or style_256.len < style_dim) return error.InvalidArgument;
+        if (tokens.len == 0 or tokens.len > 512 or style_256.len < style_dim or self.hp.n_token == 0) return error.InvalidArgument;
         const T = tokens.len;
         const hp = self.hp;
+        const max_pos = self.pos_emb.len / @max(hp.plbert_embed, 1);
+        if (max_pos == 0 or self.tok_emb.len < hp.n_token * hp.plbert_embed) return error.InvalidModel;
         const timbre_s = style_256[0..half_style];
         const speed = math.clamp(params.speed, 0.4, 2.5);
 
@@ -605,8 +617,9 @@ pub const KokoroModel = struct {
         defer allocator.free(emb);
         for (0..T) |t| {
             const tid = @min(tokens[t], hp.n_token - 1);
+            const pid = @min(t, max_pos - 1);
             const te = self.tok_emb[tid * hp.plbert_embed .. (tid + 1) * hp.plbert_embed];
-            const pe = self.pos_emb[t * hp.plbert_embed .. (t + 1) * hp.plbert_embed];
+            const pe = self.pos_emb[pid * hp.plbert_embed .. (pid + 1) * hp.plbert_embed];
             for (0..hp.plbert_embed) |d| emb[t * hp.plbert_embed + d] = te[d] + pe[d];
         }
 
@@ -685,9 +698,10 @@ pub const KokoroModel = struct {
         const pitch_mult = math.pow(f32, 2.0, params.pitch_semitones / 12.0);
         var f0_mean: f64 = 0.0;
         for (0..total_frames) |t| {
-            var acc: f32 = self.f0_proj_b[0];
+            var acc: f32 = if (self.f0_proj_b.len > 0) self.f0_proj_b[0] else 130.0;
             if (self.f0_proj_w.asF32()) |fw| {
-                for (0..hp.hidden_dim) |c| acc += fw[c] * aligned[c * total_frames + t];
+                const limit = @min(hp.hidden_dim, fw.len);
+                for (0..limit) |c| acc += fw[c] * aligned[c * total_frames + t];
             }
             const raw_f0 = math.clamp(@abs(acc) * pitch_mult, 55.0, 500.0);
             f0[t] = raw_f0;

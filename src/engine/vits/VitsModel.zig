@@ -142,18 +142,18 @@ pub fn parsePiperConfigJson(allocator: std.mem.Allocator, json_bytes: []const u8
     if (root.get("audio")) |av| {
         if (av == .object) {
             if (av.object.get("sample_rate")) |srv| {
-                if (srv == .integer and srv.integer > 0) cfg.sample_rate = @intCast(srv.integer);
+                if (srv == .integer and srv.integer >= 8000 and srv.integer <= 192000) cfg.sample_rate = @intCast(srv.integer);
             }
         }
     }
     if (root.get("num_speakers")) |nsv| {
-        if (nsv == .integer and nsv.integer > 0) cfg.num_speakers = @intCast(nsv.integer);
+        if (nsv == .integer and nsv.integer > 0 and nsv.integer <= 10000) cfg.num_speakers = @intCast(nsv.integer);
     }
     if (root.get("inference")) |iv| {
         if (iv == .object) {
-            if (iv.object.get("noise_scale")) |x| cfg.noise_scale = jsonAsF32(x, cfg.noise_scale);
-            if (iv.object.get("length_scale")) |x| cfg.length_scale = jsonAsF32(x, cfg.length_scale);
-            if (iv.object.get("noise_w")) |x| cfg.noise_w = jsonAsF32(x, cfg.noise_w);
+            if (iv.object.get("noise_scale")) |x| cfg.noise_scale = math.clamp(jsonAsF32(x, cfg.noise_scale), 0.0, 2.0);
+            if (iv.object.get("length_scale")) |x| cfg.length_scale = math.clamp(jsonAsF32(x, cfg.length_scale), 0.25, 4.0);
+            if (iv.object.get("noise_w")) |x| cfg.noise_w = math.clamp(jsonAsF32(x, cfg.noise_w), 0.0, 2.0);
         }
     }
     if (root.get("phoneme_id_map")) |pmv| {
@@ -174,11 +174,12 @@ pub fn parsePiperConfigJson(allocator: std.mem.Allocator, json_bytes: []const u8
 }
 
 fn jsonAsF32(v: std.json.Value, default: f32) f32 {
-    return switch (v) {
+    const raw: f32 = switch (v) {
         .float => |f| @floatCast(f),
         .integer => |i| @floatFromInt(i),
-        else => default,
+        else => return default,
     };
+    return if (math.isFinite(raw)) raw else default;
 }
 
 pub const VitsModel = struct {
@@ -399,6 +400,7 @@ pub const VitsModel = struct {
         if (phoneme_ids.len == 0 or phoneme_ids.len > 1024) return error.InvalidArgument;
         const T = phoneme_ids.len;
         const d = self.hp.hidden_channels;
+        if (self.hp.n_vocab == 0 or d == 0 or self.emb.len < self.hp.n_vocab * d) return error.InvalidModel;
         const scale = @sqrt(@as(f32, @floatFromInt(d)));
 
         const x = try allocator.alloc(f32, T * d);
@@ -473,11 +475,12 @@ pub const VitsModel = struct {
 
         var prng = std.Random.DefaultPrng.init(if (params.seed == 0) 1 else params.seed);
         const rng = prng.random();
+        const ns = if (math.isFinite(params.noise_scale)) math.clamp(params.noise_scale, 0.0, 2.0) else 0.667;
         for (0..z.len) |i| {
             const r1 = @max(rng.float(f32), 1e-6);
             const r2 = rng.float(f32);
             const gauss = @sqrt(-2.0 * @log(r1)) * @cos(2.0 * math.pi * r2);
-            z[i] += gauss * @exp(math.clamp(logs[i], -6.0, 2.0)) * params.noise_scale;
+            z[i] += gauss * @exp(math.clamp(logs[i], -6.0, 2.0)) * ns;
         }
 
         // Inverted Normalizing Flow (reverse order of layers)
