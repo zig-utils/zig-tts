@@ -198,10 +198,17 @@ pub fn cloneFromPcm(
     const depth_trait = math.clamp((155.0 - est_f0) / 70.0, -1.0, 1.0);
     const warmth_trait = math.clamp((2400.0 - centroid_hz) / 1800.0, -1.0, 1.0);
 
+    const id_str = try allocator.dupe(u8, opts.id);
+    errdefer allocator.free(id_str);
+    const name_str = try allocator.dupe(u8, opts.name);
+    errdefer allocator.free(name_str);
+    const desc_str = try allocator.dupe(u8, "Custom cloned voice");
+    errdefer allocator.free(desc_str);
+
     const v = voice_mod.Voice{
-        .id = try allocator.dupe(u8, opts.id),
-        .name = try allocator.dupe(u8, opts.name),
-        .description = try allocator.dupe(u8, "Custom cloned voice"),
+        .id = id_str,
+        .name = name_str,
+        .description = desc_str,
         .locale = opts.locale,
         .engine = .auto,
         .traits = .{

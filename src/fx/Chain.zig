@@ -36,7 +36,7 @@ pub fn processChain(
     const tail_samples: usize = if (has_reverb) @as(usize, sample_rate) * 6 / 10 else 0; // 600ms reverb decay tail
 
     var buf = try allocator.alloc(f32, input.len + tail_samples);
-    errdefer allocator.free(buf);
+    defer allocator.free(buf);
     @memcpy(buf[0..input.len], input);
     if (tail_samples > 0) @memset(buf[input.len..], 0.0);
 
@@ -98,9 +98,11 @@ pub fn processChain(
                     for (buf) |*s| {
                         const x = s.* * drive;
                         // Asymmetric even-harmonic tube warmth
-                        const y = math.tanh(x + 0.12 * x * x) - 0.12 * (0.0);
+                        const y = math.tanh(x + 0.12 * x * x);
                         s.* = y / drive * (1.0 + spec.saturation_drive * 0.25);
                     }
+                    // Strip DC offset introduced by the asymmetric x^2 term
+                    audio.processing.removeDcOffset(buf, 0.995);
                 },
                 .none => {},
             }
@@ -194,7 +196,7 @@ pub fn processChain(
     }
 
     const out = try allocator.dupe(f32, buf[start_idx..end_idx]);
-    allocator.free(buf);
+    errdefer allocator.free(out);
 
     // Tiny edge micro-fade (4 ms) to prevent any click on trim
     const fade = @min(out.len / 2, sample_rate * 4 / 1000);

@@ -285,6 +285,8 @@ pub const VitsModel = struct {
 
         const half = d / 2;
         const flows = try allocator.alloc(FlowLayer, hp.n_flows);
+        @memset(flows, .{});
+        m.flows = flows;
         for (flows) |*fl| {
             fl.* = .{
                 .half = half,
@@ -298,7 +300,6 @@ pub const VitsModel = struct {
                 .post_b = try mk.f(allocator, rng, half, 0.01),
             };
         }
-        m.flows = flows;
 
         const c0 = hp.upsample_initial_channel;
         const c1 = c0 / 2;

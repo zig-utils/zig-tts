@@ -328,6 +328,8 @@ pub const KokoroModel = struct {
         m.up1_b = try randSlice.make(allocator, rng, c2, 0.01);
 
         const rbs = try allocator.alloc(AdaINResBlock1d, 1);
+        @memset(rbs, .{});
+        m.resblocks = rbs;
         rbs[0] = .{
             .channels = c2,
             .kernel = 3,
@@ -349,7 +351,6 @@ pub const KokoroModel = struct {
             .alpha1 = try randSlice.ones(allocator, c2),
             .alpha2 = try randSlice.ones(allocator, c2),
         };
-        m.resblocks = rbs;
 
         const stft_ch = hp.istft_n_fft + 2; // 22 = 11 mag + 11 phase
         m.conv_post_w = try randSlice.wm(allocator, rng, stft_ch, c2 * 7, 0.08);
@@ -381,7 +382,9 @@ pub const KokoroModel = struct {
                 self.allocator.free(vals);
                 continue;
             }
+            errdefer self.allocator.free(vals);
             const key = try self.allocator.dupe(u8, kv.key_ptr.*);
+            errdefer self.allocator.free(key);
             if (self.voice_bank.fetchRemove(key)) |old| {
                 self.allocator.free(@constCast(old.key));
                 self.allocator.free(old.value);
@@ -402,6 +405,7 @@ pub const KokoroModel = struct {
             vals[i] = @bitCast(std.mem.readInt(u32, raw_bytes[i * 4 ..][0..4], .little));
         }
         const key = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(key);
         if (self.voice_bank.fetchRemove(key)) |old| {
             self.allocator.free(@constCast(old.key));
             self.allocator.free(old.value);
@@ -481,10 +485,9 @@ pub const KokoroModel = struct {
 
         // Detect dimensions & populate BERT / ALBERT weights if shapes match
         if (parsed.get("bert.embeddings.word_embeddings.weight")) |e| {
-            if (e.shape.len == 2 and e.shape[0] <= 512 and e.shape[1] <= 1024) {
+            if (e.shape.len == 2 and e.shape[0] <= 512 and e.shape[1] == m.hp.plbert_embed) {
                 _ = try tryLoadF32St(allocator, &parsed, "bert.embeddings.word_embeddings.weight", &m.tok_emb);
                 m.hp.n_token = e.shape[0];
-                m.hp.plbert_embed = e.shape[1];
             }
         }
         _ = try tryLoadF32St(allocator, &parsed, "bert.embeddings.position_embeddings.weight", &m.pos_emb);

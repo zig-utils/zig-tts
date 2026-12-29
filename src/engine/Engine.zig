@@ -136,7 +136,11 @@ pub const TtsEngine = struct {
         var w_sum: f32 = 0.0;
 
         const blends_copy = try self.allocator.alloc(voice_mod.BlendComponent, entries.len);
-        errdefer self.allocator.free(blends_copy);
+        var blends_inited: usize = 0;
+        errdefer {
+            for (blends_copy[0..blends_inited]) |bc| self.allocator.free(@constCast(bc.voice_id));
+            self.allocator.free(blends_copy);
+        }
 
         for (entries, 0..) |e, i| {
             blends_copy[i] = .{
@@ -144,6 +148,7 @@ pub const TtsEngine = struct {
                 .weight = e.weight,
                 .prosody_weight = e.prosody_weight,
             };
+            blends_inited = i + 1;
             if (try presets.loadBuiltin(self.allocator, e.voice_id)) |preset_v| {
                 var pv = preset_v;
                 defer pv.deinit(self.allocator);
@@ -170,10 +175,19 @@ pub const TtsEngine = struct {
         blend.applyTraitSculpting(&style_vec, traits);
 
         const base_f0 = if (w_sum > 1e-6) weighted_f0 / w_sum else 124.0;
+        const id_str = try std.fmt.allocPrint(self.allocator, "custom.{s}", .{name});
+        errdefer self.allocator.free(id_str);
+        const name_str = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(name_str);
+        const desc_str = try self.allocator.dupe(u8, "Custom blended voice");
+        errdefer self.allocator.free(desc_str);
+        const style_copy = try self.allocator.dupe(f32, &style_vec);
+        errdefer self.allocator.free(style_copy);
+
         return Voice{
-            .id = try std.fmt.allocPrint(self.allocator, "custom.{s}", .{name}),
-            .name = try self.allocator.dupe(u8, name),
-            .description = try self.allocator.dupe(u8, "Custom blended voice"),
+            .id = id_str,
+            .name = name_str,
+            .description = desc_str,
             .blends = blends_copy,
             .traits = traits,
             .prosody = prosody,
@@ -183,7 +197,7 @@ pub const TtsEngine = struct {
             },
             .fx = fx,
             .style_rows = 1,
-            .style_vector = try self.allocator.dupe(f32, &style_vec),
+            .style_vector = style_copy,
         };
     }
 
@@ -201,6 +215,11 @@ pub const TtsEngine = struct {
         opts: SynthOptions,
     ) !AudioResult {
         if (text.len == 0) return error.EmptyInput;
+        if (opts.sample_rate != 0 and (opts.sample_rate < 8000 or opts.sample_rate > 192000)) {
+            return error.InvalidArgument;
+        }
+        const clock_io = std.Io.Threaded.global_single_threaded.io();
+        const t_start = std.Io.Clock.awake.now(clock_io);
         const locale = opts.locale orelse voice.locale;
 
         // Build per-voice lexicon if attached
@@ -304,21 +323,32 @@ pub const TtsEngine = struct {
         } else {
             mastered_pcm = try self.allocator.dupe(f32, raw_pcm);
         }
-        errdefer self.allocator.free(mastered_pcm);
+        defer self.allocator.free(mastered_pcm);
 
         // 5. Optional target sample rate conversion
         const final_audio = try master.resampleMonoIfNeeded(self.allocator, mastered_pcm, native_sr, opts.sample_rate);
-        self.allocator.free(mastered_pcm);
+        errdefer self.allocator.free(final_audio.data);
+
+        const ipa_copy = try self.allocator.dupe(u8, g2p.full_ipa);
+        errdefer self.allocator.free(ipa_copy);
+
+        const elapsed_ns = t_start.durationTo(std.Io.Clock.awake.now(clock_io)).nanoseconds;
+        const elapsed_sec: f64 = if (elapsed_ns > 0) @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000_000.0 else 0.0;
+        const audio_dur_sec: f64 = if (final_audio.rate > 0 and final_audio.data.len > 0)
+            @as(f64, @floatFromInt(final_audio.data.len)) / @as(f64, @floatFromInt(final_audio.rate))
+        else
+            0.0;
+        const rtf: f64 = if (audio_dur_sec > 1e-6) elapsed_sec / audio_dur_sec else 0.0;
 
         return AudioResult{
             .samples = final_audio.data,
             .sample_rate = final_audio.rate,
             .channels = 1,
-            .ipa = try self.allocator.dupe(u8, g2p.full_ipa),
+            .ipa = ipa_copy,
             .engine_used = chosen,
             .lufs = report.integrated_lufs,
             .true_peak_db = report.true_peak_db,
-            .rtf = 0.0,
+            .rtf = rtf,
         };
     }
 
@@ -333,6 +363,9 @@ pub const TtsEngine = struct {
         cb: StreamCallback,
     ) !usize {
         if (text.len == 0) return error.EmptyInput;
+        if (opts.sample_rate != 0 and (opts.sample_rate < 8000 or opts.sample_rate > 192000)) {
+            return error.InvalidArgument;
+        }
         const locale = opts.locale orelse voice.locale;
 
         const norm = try @import("../g2p/normalize.zig").normalizeText(self.allocator, text, locale);
@@ -372,6 +405,8 @@ test "TtsEngine synthesizes Settlers III characters and blended custom voices of
     defer audio_res.deinit(a);
     try std.testing.expect(audio_res.samples.len > 12000);
     try std.testing.expect(audio_res.true_peak_db <= -0.95);
+    try std.testing.expect(math.isFinite(audio_res.rtf) and audio_res.rtf >= 0.0);
+    try std.testing.expectError(error.InvalidArgument, eng.synthesize(&jupiter, "Hello", .{ .sample_rate = 100 }));
 
     var custom = try eng.blendVoices("king", &.{
         .{ .voice_id = "settlers.jupiter", .weight = 0.6 },

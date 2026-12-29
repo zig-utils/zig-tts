@@ -58,6 +58,16 @@ pub fn resampleMonoIfNeeded(
     return .{ .data = resampled, .rate = target_rate };
 }
 
+inline fn sanitizeSample(s: f32) f32 {
+    return if (math.isFinite(s)) math.clamp(s, -1.0, 1.0) else 0.0;
+}
+
+inline fn sampleToI16(s: f32) i16 {
+    const clean = sanitizeSample(s);
+    const scaled = @round(clean * 32767.0);
+    return @intFromFloat(math.clamp(scaled, -32768.0, 32767.0));
+}
+
 /// Encode mono float32 PCM into the requested container/stream format.
 pub fn encode(
     allocator: std.mem.Allocator,
@@ -69,20 +79,20 @@ pub fn encode(
         .wav_s16 => {
             var frame = try audio.AudioFrame.init(allocator, pcm.len, .s16le, 1, sample_rate);
             defer frame.deinit();
-            for (pcm, 0..) |s, i| frame.setSampleF32(i, 0, math.clamp(s, -1.0, 1.0));
+            for (pcm, 0..) |s, i| frame.setSampleF32(i, 0, sanitizeSample(s));
             return audio.wav.encode(allocator, &frame);
         },
         .wav_f32 => {
             var frame = try audio.AudioFrame.init(allocator, pcm.len, .f32le, 1, sample_rate);
             defer frame.deinit();
-            for (pcm, 0..) |s, i| frame.setSampleF32(i, 0, math.clamp(s, -1.0, 1.0));
+            for (pcm, 0..) |s, i| frame.setSampleF32(i, 0, sanitizeSample(s));
             return audio.wav.encode(allocator, &frame);
         },
         .flac => {
             const samples_i32 = try allocator.alloc(i32, pcm.len);
             defer allocator.free(samples_i32);
             for (pcm, 0..) |s, i| {
-                samples_i32[i] = @intFromFloat(math.clamp(s, -1.0, 1.0) * 32767.0);
+                samples_i32[i] = @as(i32, sampleToI16(s));
             }
             var writer = try audio.FlacWriter.init(allocator, 1, sample_rate, 16);
             defer writer.deinit();
@@ -93,7 +103,7 @@ pub fn encode(
         .pcm_s16 => {
             const out = try allocator.alloc(u8, pcm.len * 2);
             for (pcm, 0..) |s, i| {
-                const v: i16 = @intFromFloat(math.clamp(s, -1.0, 1.0) * 32767.0);
+                const v = sampleToI16(s);
                 std.mem.writeInt(i16, out[i * 2 ..][0..2], v, .little);
             }
             return out;
@@ -101,7 +111,8 @@ pub fn encode(
         .pcm_f32 => {
             const out = try allocator.alloc(u8, pcm.len * 4);
             for (pcm, 0..) |s, i| {
-                std.mem.writeInt(u32, out[i * 4 ..][0..4], @bitCast(s), .little);
+                const clean = sanitizeSample(s);
+                std.mem.writeInt(u32, out[i * 4 ..][0..4], @bitCast(clean), .little);
             }
             return out;
         },
@@ -152,7 +163,7 @@ fn encodeImaAdpcmWav(allocator: std.mem.Allocator, pcm: []const f32, sample_rate
     for (0..num_blocks) |b| {
         const blk = out[header_len + b * block_align ..][0..block_align];
         const s0_idx = b * samples_per_block;
-        var pred: i32 = if (s0_idx < pcm.len) @intFromFloat(math.clamp(pcm[s0_idx], -1.0, 1.0) * 32767.0) else 0;
+        var pred: i32 = if (s0_idx < pcm.len) @as(i32, sampleToI16(pcm[s0_idx])) else 0;
         std.mem.writeInt(i16, blk[0..2], @intCast(math.clamp(pred, -32768, 32767)), .little);
         blk[2] = @intCast(math.clamp(step_idx, 0, 88));
         blk[3] = 0;
@@ -163,7 +174,7 @@ fn encodeImaAdpcmWav(allocator: std.mem.Allocator, pcm: []const f32, sample_rate
 
         for (1..samples_per_block) |k| {
             const si = s0_idx + k;
-            const target: i32 = if (si < pcm.len) @intFromFloat(math.clamp(pcm[si], -1.0, 1.0) * 32767.0) else 0;
+            const target: i32 = if (si < pcm.len) @as(i32, sampleToI16(pcm[si])) else 0;
             var diff = target - pred;
             var code: u8 = 0;
             if (diff < 0) {
@@ -221,4 +232,12 @@ test "encode produces valid WAV, FLAC, IMA-ADPCM, and PCM bytes" {
     defer a.free(adpcm);
     try std.testing.expect(audio.wav.isWav(adpcm));
     try std.testing.expect(adpcm.len < wav.len / 2);
+
+    // Non-finite samples must sanitize cleanly without panic
+    const bad = [_]f32{ math.nan(f32), math.inf(f32), -math.inf(f32), 0.5 };
+    const s16 = try encode(a, &bad, 24000, .pcm_s16);
+    defer a.free(s16);
+    try std.testing.expectEqual(@as(usize, 8), s16.len);
+    try std.testing.expectEqual(@as(i16, 0), std.mem.readInt(i16, s16[0..2], .little));
+    try std.testing.expectEqual(@as(i16, 16384), std.mem.readInt(i16, s16[6..8], .little));
 }

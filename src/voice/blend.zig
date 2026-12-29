@@ -32,10 +32,18 @@ fn slerpPair(a: []const f32, b: []const f32, t_raw: f32, out: []f32) void {
     const cos_omega = math.clamp(dot, -1.0, 1.0);
     const omega = math.acos(cos_omega);
     const target_norm = na * (1.0 - t) + nb * t;
-    if (omega < 1e-4) {
+    if (omega < 1e-4 or math.pi - omega < 1e-4) {
         for (0..a.len) |i| {
-            const u = (a[i] / na) * (1.0 - t) + (b[i] / nb) * t;
-            out[i] = u * target_norm;
+            out[i] = (a[i] / na) * (1.0 - t) + (b[i] / nb) * t;
+        }
+        const rn = vecNorm(out[0..a.len]);
+        if (rn > 1e-8) {
+            const s = target_norm / rn;
+            for (0..a.len) |i| out[i] *= s;
+        } else {
+            // Exact antipodal midpoint: preserve finite bounded norm along source direction
+            const s = target_norm / na;
+            for (0..a.len) |i| out[i] = a[i] * s * (1.0 - 2.0 * t);
         }
         return;
     }
@@ -175,4 +183,14 @@ test "SLERP blend endpoints match source vectors exactly" {
     const nb = vecNorm(b[0..half_dim]);
     const nm = vecNorm(mid[0..half_dim]);
     try std.testing.expectApproxEqAbs((na + nb) * 0.5, nm, 1e-4);
+
+    // Antipodal vectors (b = -a) must never produce NaN/Inf
+    var neg_a: [style_dim]f32 = undefined;
+    for (0..style_dim) |i| neg_a[i] = -a[i];
+    var anti: [style_dim]f32 = undefined;
+    blendStyleVectors(&.{
+        .{ .vec = &a, .timbre_weight = 0.5, .prosody_weight = 0.5 },
+        .{ .vec = &neg_a, .timbre_weight = 0.5, .prosody_weight = 0.5 },
+    }, .slerp, &anti);
+    for (anti) |x| try std.testing.expect(math.isFinite(x));
 }

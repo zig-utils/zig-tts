@@ -13,9 +13,9 @@ pub const EnginePreference = enum {
     formant,
 
     pub fn parse(s: []const u8) EnginePreference {
-        if (std.mem.eql(u8, s, "kokoro")) return .kokoro;
-        if (std.mem.eql(u8, s, "vits") or std.mem.eql(u8, s, "piper")) return .vits;
-        if (std.mem.eql(u8, s, "formant")) return .formant;
+        if (std.ascii.eqlIgnoreCase(s, "kokoro")) return .kokoro;
+        if (std.ascii.eqlIgnoreCase(s, "vits") or std.ascii.eqlIgnoreCase(s, "piper")) return .vits;
+        if (std.ascii.eqlIgnoreCase(s, "formant")) return .formant;
         return .auto;
     }
 };
@@ -69,11 +69,11 @@ pub const ReverbPresetKind = enum {
     plate,
 
     pub fn parse(s: []const u8) ReverbPresetKind {
-        if (std.mem.eql(u8, s, "small_room")) return .small_room;
-        if (std.mem.eql(u8, s, "medium_room")) return .medium_room;
-        if (std.mem.eql(u8, s, "large_hall")) return .large_hall;
-        if (std.mem.eql(u8, s, "cathedral")) return .cathedral;
-        if (std.mem.eql(u8, s, "plate")) return .plate;
+        if (std.ascii.eqlIgnoreCase(s, "small_room")) return .small_room;
+        if (std.ascii.eqlIgnoreCase(s, "medium_room")) return .medium_room;
+        if (std.ascii.eqlIgnoreCase(s, "large_hall")) return .large_hall;
+        if (std.ascii.eqlIgnoreCase(s, "cathedral")) return .cathedral;
+        if (std.ascii.eqlIgnoreCase(s, "plate")) return .plate;
         return .none;
     }
 };
@@ -159,27 +159,59 @@ pub const Voice = struct {
     }
 
     pub fn cloneAlloc(self: *const Voice, allocator: std.mem.Allocator) !Voice {
-        var out = self.*;
-        out.id = try allocator.dupe(u8, self.id);
-        errdefer allocator.free(out.id);
+        var out = Voice{
+            .id = try allocator.dupe(u8, self.id),
+            .name = &.{},
+            .description = &.{},
+            .locale = self.locale,
+            .engine = self.engine,
+            .fallback_engine = self.fallback_engine,
+            .vits_speaker_id = self.vits_speaker_id,
+            .interpolation = self.interpolation,
+            .traits = self.traits,
+            .prosody = self.prosody,
+            .formant = self.formant,
+            .fx = self.fx,
+            .style_rows = self.style_rows,
+            .cloned = self.cloned,
+        };
+        errdefer out.deinit(allocator);
+
         out.name = try allocator.dupe(u8, self.name);
-        errdefer allocator.free(out.name);
         out.description = try allocator.dupe(u8, self.description);
-        errdefer allocator.free(out.description);
         out.vits_model = if (self.vits_model) |m| try allocator.dupe(u8, m) else null;
-        out.blends = try allocator.alloc(BlendComponent, self.blends.len);
-        for (self.blends, 0..) |b, i| {
-            out.blends[i] = .{ .voice_id = try allocator.dupe(u8, b.voice_id), .weight = b.weight, .prosody_weight = b.prosody_weight };
+
+        if (self.blends.len > 0) {
+            const blends = try allocator.alloc(BlendComponent, self.blends.len);
+            var inited: usize = 0;
+            errdefer {
+                for (blends[0..inited]) |b| allocator.free(@constCast(b.voice_id));
+                allocator.free(blends);
+            }
+            for (self.blends, 0..) |b, i| {
+                blends[i] = .{ .voice_id = try allocator.dupe(u8, b.voice_id), .weight = b.weight, .prosody_weight = b.prosody_weight };
+                inited = i + 1;
+            }
+            out.blends = blends;
         }
-        out.styles = try allocator.alloc(StyleOverride, self.styles.len);
-        for (self.styles, 0..) |s, i| {
-            out.styles[i] = .{
-                .name = try allocator.dupe(u8, s.name),
-                .speaking_rate = s.speaking_rate,
-                .pitch_semitones = s.pitch_semitones,
-                .expressiveness = s.expressiveness,
-                .reverb_wet = s.reverb_wet,
-            };
+        if (self.styles.len > 0) {
+            const styles = try allocator.alloc(StyleOverride, self.styles.len);
+            var inited: usize = 0;
+            errdefer {
+                for (styles[0..inited]) |s| allocator.free(@constCast(s.name));
+                allocator.free(styles);
+            }
+            for (self.styles, 0..) |s, i| {
+                styles[i] = .{
+                    .name = try allocator.dupe(u8, s.name),
+                    .speaking_rate = s.speaking_rate,
+                    .pitch_semitones = s.pitch_semitones,
+                    .expressiveness = s.expressiveness,
+                    .reverb_wet = s.reverb_wet,
+                };
+                inited = i + 1;
+            }
+            out.styles = styles;
         }
         out.style_vector = if (self.style_vector.len > 0) try allocator.dupe(f32, self.style_vector) else &.{};
         out.vits_embed = if (self.vits_embed.len > 0) try allocator.dupe(f32, self.vits_embed) else &.{};
