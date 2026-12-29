@@ -8,9 +8,12 @@ pub const Locale = enum {
     fr,
 
     pub fn parse(raw: []const u8) Locale {
-        if (raw.len >= 2) {
-            if ((raw[0] == 'd' or raw[0] == 'D') and (raw[1] == 'e' or raw[1] == 'E')) return .de;
-            if ((raw[0] == 'f' or raw[0] == 'F') and (raw[1] == 'r' or raw[1] == 'R')) return .fr;
+        const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+        if (trimmed.len >= 2) {
+            if ((trimmed[0] == 'd' or trimmed[0] == 'D') and (trimmed[1] == 'e' or trimmed[1] == 'E')) return .de;
+            if ((trimmed[0] == 'f' or trimmed[0] == 'F') and (trimmed[1] == 'r' or trimmed[1] == 'R')) return .fr;
+            if (std.ascii.eqlIgnoreCase(trimmed, "german") or std.ascii.eqlIgnoreCase(trimmed, "deutsch")) return .de;
+            if (std.ascii.eqlIgnoreCase(trimmed, "french") or std.ascii.eqlIgnoreCase(trimmed, "français")) return .fr;
         }
         return .en;
     }
@@ -137,6 +140,7 @@ pub const kokoro_table = [_]KokoroEntry{
     .{ .cp = 'ɤ', .id = 140 },
     .{ .cp = 'χ', .id = 142 },
     .{ .cp = 'ʎ', .id = 143 },
+    .{ .cp = 'ʏ', .id = 67 }, // German rounded near-close front vowel -> closest Kokoro 'y'
     .{ .cp = 'ʒ', .id = 147 },
     .{ .cp = 'ʔ', .id = 148 },
     .{ .cp = 'ˈ', .id = 156 },
@@ -151,7 +155,19 @@ pub const kokoro_table = [_]KokoroEntry{
     .{ .cp = 'ᵻ', .id = 177 },
 };
 
+const ascii_kokoro_lut: [128]u16 = blk: {
+    var lut: [128]u16 = @splat(0);
+    for (kokoro_table) |e| {
+        if (e.cp < 128) lut[@intCast(e.cp)] = e.id;
+    }
+    break :blk lut;
+};
+
 pub fn kokoroIdForCodepoint(cp: u21) ?u16 {
+    if (cp < 128) {
+        const id = ascii_kokoro_lut[@intCast(cp)];
+        return if (id != 0) id else null;
+    }
     for (kokoro_table) |e| {
         if (e.cp == cp) return e.id;
     }
@@ -177,24 +193,23 @@ pub fn encodeKokoroTokens(allocator: std.mem.Allocator, ipa: []const u8) ![]u16 
         };
         i += seq_len;
 
-        // Fold common IPA affricate pairs `tʃ` -> `ʧ` (133), `dʒ` -> `ʤ` (82)
-        if (cp == 't' and i < ipa.len) {
+        // Fold common IPA affricate pairs `tʃ` -> `ʧ` (133), `ts` -> `ʦ` (20), `dʒ` -> `ʤ` (82), `dz` -> `ʣ` (18)
+        if ((cp == 't' or cp == 'd') and i < ipa.len) {
             const next_len = std.unicode.utf8ByteSequenceLength(ipa[i]) catch 0;
             if (next_len > 0 and i + next_len <= ipa.len) {
                 const next_cp = std.unicode.utf8Decode(ipa[i .. i + next_len]) catch 0;
-                if (next_cp == 'ʃ') {
-                    try ids.append(allocator, 133);
-                    i += next_len;
-                    continue;
-                }
-            }
-        }
-        if (cp == 'd' and i < ipa.len) {
-            const next_len = std.unicode.utf8ByteSequenceLength(ipa[i]) catch 0;
-            if (next_len > 0 and i + next_len <= ipa.len) {
-                const next_cp = std.unicode.utf8Decode(ipa[i .. i + next_len]) catch 0;
-                if (next_cp == 'ʒ') {
-                    try ids.append(allocator, 82);
+                const folded: ?u16 = if (cp == 't' and next_cp == 'ʃ')
+                    133
+                else if (cp == 't' and next_cp == 's')
+                    20
+                else if (cp == 'd' and next_cp == 'ʒ')
+                    82
+                else if (cp == 'd' and next_cp == 'z')
+                    18
+                else
+                    null;
+                if (folded) |fid| {
+                    try ids.append(allocator, fid);
                     i += next_len;
                     continue;
                 }
@@ -209,13 +224,17 @@ pub fn encodeKokoroTokens(allocator: std.mem.Allocator, ipa: []const u8) ![]u16 
     return ids.toOwnedSlice(allocator);
 }
 
-test "encodeKokoroTokens wraps with pad 0 and folds affricates" {
+test "encodeKokoroTokens wraps with pad 0, folds affricates, and maps German ʏ" {
     const a = std.testing.allocator;
-    const ids = try encodeKokoroTokens(a, "tʃiː ˈjuː");
+    const ids = try encodeKokoroTokens(a, "tʃiː ˈjuː tsɔʏ");
     defer a.free(ids);
     try std.testing.expectEqual(@as(u16, 0), ids[0]);
     try std.testing.expectEqual(@as(u16, 133), ids[1]); // ʧ
     try std.testing.expectEqual(@as(u16, 51), ids[2]); // i
     try std.testing.expectEqual(@as(u16, 158), ids[3]); // ː
+    try std.testing.expect(std.mem.indexOfScalar(u16, ids, 20) != null); // ʦ
+    try std.testing.expect(std.mem.indexOfScalar(u16, ids, 67) != null); // ʏ -> y
     try std.testing.expectEqual(@as(u16, 0), ids[ids.len - 1]);
+    try std.testing.expectEqual(Locale.de, Locale.parse("german"));
+    try std.testing.expectEqual(Locale.fr, Locale.parse("fr-FR"));
 }
