@@ -86,7 +86,18 @@ pub fn resolveCacheDir(allocator: std.mem.Allocator, custom_dir: ?[]const u8) ![
     if (custom_dir) |d| {
         if (d.len > 0) return allocator.dupe(u8, d);
     }
+    if (std.c.getenv("ZTTS_CACHE_DIR")) |env_ptr| {
+        const env_val = std.mem.span(env_ptr);
+        if (env_val.len > 0) return allocator.dupe(u8, env_val);
+    }
     return allocator.dupe(u8, ".ztts-models");
+}
+
+/// Verify that a file on disk matches the expected 64-char hex SHA-256 digest (case-insensitive).
+pub fn verifyFileSha256(io: std.Io, path: []const u8, expected_hex: []const u8) !bool {
+    if (expected_hex.len != 64) return false;
+    const actual = try fileSha256Hex(io, path);
+    return std.ascii.eqlIgnoreCase(&actual, expected_hex);
 }
 
 /// Compute lowercase hex SHA-256 digest of a file on disk using streaming reads.
@@ -210,7 +221,10 @@ pub fn quantizeSafetensorsToGgufQ8(allocator: std.mem.Allocator, st_bytes: []con
             // Reverse PyTorch shape [rows, cols] -> GGML ne [cols, rows]
             for (0..entry.shape.len) |i| ne[i] = entry.shape[entry.shape.len - 1 - i];
         }
-        try owned_nes.append(allocator, ne);
+        owned_nes.append(allocator, ne) catch |err| {
+            allocator.free(ne);
+            return err;
+        };
 
         const cols = ne[0];
         const rows = f32_vals.len / @max(cols, 1);
@@ -222,11 +236,17 @@ pub fn quantizeSafetensorsToGgufQ8(allocator: std.mem.Allocator, st_bytes: []con
             for (0..rows) |r| {
                 tensor.quant.quantizeRowQ8_0(f32_vals[r * cols .. (r + 1) * cols], qbuf[r * rb .. (r + 1) * rb]);
             }
-            try owned_bufs.append(allocator, qbuf);
+            owned_bufs.append(allocator, qbuf) catch |err| {
+                allocator.free(qbuf);
+                return err;
+            };
             try write_tensors.append(allocator, .{ .name = entry.name, .ne = ne, .qtype = .q8_0, .data = qbuf });
         } else {
             const fbuf = try allocator.dupe(u8, std.mem.sliceAsBytes(f32_vals));
-            try owned_bufs.append(allocator, fbuf);
+            owned_bufs.append(allocator, fbuf) catch |err| {
+                allocator.free(fbuf);
+                return err;
+            };
             try write_tensors.append(allocator, .{ .name = entry.name, .ne = ne, .qtype = .f32, .data = fbuf });
         }
     }
