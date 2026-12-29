@@ -122,6 +122,18 @@ pub const DialogueResult = struct {
                 for (0..frames) |i| mono[i] = (self.samples[i * 2] + self.samples[i * 2 + 1]) * 0.5;
                 return master.encode(allocator, mono, self.sample_rate, .wav_adpcm);
             },
+            .aiff => {
+                var frame = try audio.AudioFrame.init(allocator, frames, .s16le, @intCast(ch), self.sample_rate);
+                defer frame.deinit();
+                for (0..frames) |i| {
+                    for (0..ch) |c| {
+                        const raw = self.samples[i * ch + c];
+                        const clean = if (math.isFinite(raw)) math.clamp(raw, -1.0, 1.0) else 0.0;
+                        frame.setSampleF32(i, @intCast(c), clean);
+                    }
+                }
+                return audio.aiff.encode(allocator, &frame);
+            },
         }
     }
 

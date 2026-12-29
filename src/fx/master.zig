@@ -15,6 +15,7 @@ pub const OutputFormat = enum {
     wav_adpcm,
     pcm_s16,
     pcm_f32,
+    aiff,
 
     pub fn parse(s: []const u8) !OutputFormat {
         if (std.ascii.eqlIgnoreCase(s, "wav") or std.ascii.eqlIgnoreCase(s, "wav_s16")) return .wav_s16;
@@ -23,6 +24,7 @@ pub const OutputFormat = enum {
         if (std.ascii.eqlIgnoreCase(s, "adpcm") or std.ascii.eqlIgnoreCase(s, "wav_adpcm")) return .wav_adpcm;
         if (std.ascii.eqlIgnoreCase(s, "pcm") or std.ascii.eqlIgnoreCase(s, "pcm_s16") or std.ascii.eqlIgnoreCase(s, "s16le")) return .pcm_s16;
         if (std.ascii.eqlIgnoreCase(s, "pcm_f32") or std.ascii.eqlIgnoreCase(s, "f32le")) return .pcm_f32;
+        if (std.ascii.eqlIgnoreCase(s, "aiff") or std.ascii.eqlIgnoreCase(s, "aif")) return .aiff;
         return error.UnsupportedFormat;
     }
 
@@ -31,6 +33,7 @@ pub const OutputFormat = enum {
             .wav_s16, .wav_f32, .wav_adpcm => "wav",
             .flac => "flac",
             .pcm_s16, .pcm_f32 => "pcm",
+            .aiff => "aiff",
         };
     }
 
@@ -39,6 +42,7 @@ pub const OutputFormat = enum {
             .wav_s16, .wav_f32, .wav_adpcm => "audio/wav",
             .flac => "audio/flac",
             .pcm_s16, .pcm_f32 => "application/octet-stream",
+            .aiff => "audio/aiff",
         };
     }
 };
@@ -115,6 +119,12 @@ pub fn encode(
                 std.mem.writeInt(u32, out[i * 4 ..][0..4], @bitCast(clean), .little);
             }
             return out;
+        },
+        .aiff => {
+            var frame = try audio.AudioFrame.init(allocator, pcm.len, .s16le, 1, sample_rate);
+            defer frame.deinit();
+            for (pcm, 0..) |s, i| frame.setSampleF32(i, 0, sanitizeSample(s));
+            return audio.aiff.encode(allocator, &frame);
         },
     }
 }
@@ -232,6 +242,10 @@ test "encode produces valid WAV, FLAC, IMA-ADPCM, and PCM bytes" {
     defer a.free(adpcm);
     try std.testing.expect(audio.wav.isWav(adpcm));
     try std.testing.expect(adpcm.len < wav.len / 2);
+
+    const aiff = try encode(a, &pcm, 24000, .aiff);
+    defer a.free(aiff);
+    try std.testing.expect(audio.aiff.isAiff(aiff));
 
     // Non-finite samples must sanitize cleanly without panic
     const bad = [_]f32{ math.nan(f32), math.inf(f32), -math.inf(f32), 0.5 };

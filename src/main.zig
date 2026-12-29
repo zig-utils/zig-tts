@@ -196,7 +196,7 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     }
 
     const input_text = text orelse return error.MissingText;
-    const fmt = if (fmt_str) |fs| try tts.OutputFormat.parse(fs) else if (std.mem.endsWith(u8, out_path, ".flac")) tts.OutputFormat.flac else if (std.mem.endsWith(u8, out_path, ".pcm")) tts.OutputFormat.pcm_s16 else tts.OutputFormat.wav_s16;
+    const fmt = if (fmt_str) |fs| try tts.OutputFormat.parse(fs) else if (std.mem.endsWith(u8, out_path, ".flac")) tts.OutputFormat.flac else if (std.mem.endsWith(u8, out_path, ".aiff") or std.mem.endsWith(u8, out_path, ".aif")) tts.OutputFormat.aiff else if (std.mem.endsWith(u8, out_path, ".pcm")) tts.OutputFormat.pcm_s16 else tts.OutputFormat.wav_s16;
 
     var engine = try tts.TtsEngine.init(gpa, .{});
     defer engine.deinit();
@@ -599,7 +599,7 @@ fn cmdDialogue(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []
     var rendered = try tts.batch.Dialogue.renderDialogueWithIo(gpa, io, &engine, &script, eng_pref);
     defer rendered.deinit(gpa);
 
-    const fmt = if (fmt_str) |fs| try tts.OutputFormat.parse(fs) else if (std.mem.endsWith(u8, out_path, ".flac")) tts.OutputFormat.flac else if (std.mem.endsWith(u8, out_path, ".pcm")) tts.OutputFormat.pcm_s16 else tts.OutputFormat.wav_s16;
+    const fmt = if (fmt_str) |fs| try tts.OutputFormat.parse(fs) else if (std.mem.endsWith(u8, out_path, ".flac")) tts.OutputFormat.flac else if (std.mem.endsWith(u8, out_path, ".aiff") or std.mem.endsWith(u8, out_path, ".aif")) tts.OutputFormat.aiff else if (std.mem.endsWith(u8, out_path, ".pcm")) tts.OutputFormat.pcm_s16 else tts.OutputFormat.wav_s16;
     const encoded = try rendered.encodeFormat(gpa, fmt);
     defer gpa.free(encoded);
     try writeFileAll(io, out_path, encoded);

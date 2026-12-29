@@ -252,6 +252,8 @@ pub fn cloneFromAudioBytes(
         try audio.flac.decode(allocator, bytes)
     else if (audio.aiff.isAiff(bytes))
         try audio.aiff.decode(allocator, bytes)
+    else if (audio.mp3.isMp3(bytes))
+        try audio.mp3.decode(allocator, bytes)
     else if (audio.ogg.isOgg(bytes))
         try audio.ogg.decode(allocator, bytes)
     else

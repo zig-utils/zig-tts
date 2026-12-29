@@ -187,6 +187,7 @@ pub fn formatFileSuffix(fmt: master.OutputFormat, all_formats: []const master.Ou
         .flac => "flac",
         .pcm_s16 => "pcm",
         .pcm_f32 => "f32.pcm",
+        .aiff => "aiff",
     };
 }
 
