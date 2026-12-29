@@ -90,6 +90,15 @@ export fn ztts_last_error_v1() [*:0]const u8 {
     return @ptrCast(&last_err_buf);
 }
 
+export fn ztts_preset_count_v1() usize {
+    return tts.voice.presets.builtin_presets.len;
+}
+
+export fn ztts_preset_id_v1(index: usize) ?[*:0]const u8 {
+    if (index >= tts.voice.presets.builtin_presets.len) return null;
+    return tts.voice.presets.builtin_presets[index].id.ptr;
+}
+
 export fn ztts_engine_create_v1(opts: ?*const EngineOptions, out: ?*?*EngineHandle) Status {
     const dst = out orelse return .invalid_argument;
     dst.* = null;

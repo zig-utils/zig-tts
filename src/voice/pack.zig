@@ -212,18 +212,31 @@ pub fn writeVoiceJson(allocator: std.mem.Allocator, v: *const Voice) ![]u8 {
     try appendJsonStr(&out, allocator, v.name);
     try out.appendSlice(allocator, ",\n  \"description\": ");
     try appendJsonStr(&out, allocator, v.description);
-    var num_buf: [256]u8 = undefined;
-    try out.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, ",\n  \"locale\": \"{s}\",\n  \"engine\": \"{s}\",\n  \"cloned\": {},\n  \"identity\": {{\n    \"interpolation\": \"{s}\",\n    \"blend\": [", .{
+    var num_buf: [512]u8 = undefined;
+    try out.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, ",\n  \"locale\": \"{s}\",\n  \"engine\": \"{s}\",\n  \"fallback_engine\": \"{s}\",\n  \"vits_speaker_id\": {d},\n  \"cloned\": {},", .{
         v.locale.code(),
         @tagName(v.engine),
+        @tagName(v.fallback_engine),
+        v.vits_speaker_id,
         v.cloned,
+    }));
+    if (v.vits_model) |vm| {
+        try out.appendSlice(allocator, "\n  \"vits_model\": ");
+        try appendJsonStr(&out, allocator, vm);
+        try out.append(allocator, ',');
+    }
+    try out.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, "\n  \"identity\": {{\n    \"interpolation\": \"{s}\",\n    \"blend\": [", .{
         @tagName(v.interpolation),
     }));
     for (v.blends, 0..) |b, i| {
         if (i > 0) try out.append(allocator, ',');
         try out.appendSlice(allocator, "{\"voice\":");
         try appendJsonStr(&out, allocator, b.voice_id);
-        try out.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, ",\"weight\":{d:.4}}}", .{b.weight}));
+        if (b.prosody_weight >= 0.0) {
+            try out.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, ",\"weight\":{d:.4},\"prosody_weight\":{d:.4}}}", .{ b.weight, b.prosody_weight }));
+        } else {
+            try out.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, ",\"weight\":{d:.4}}}", .{b.weight}));
+        }
     }
     try out.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, "],\n    \"traits\": {{\"age\":{d:.3},\"depth\":{d:.3},\"warmth\":{d:.3},\"rasp\":{d:.3},\"breathiness\":{d:.3},\"expressiveness\":{d:.3}}}\n  }},\n", .{
         v.traits.age, v.traits.depth, v.traits.warmth, v.traits.rasp, v.traits.breathiness, v.traits.expressiveness,
@@ -234,9 +247,35 @@ pub fn writeVoiceJson(allocator: std.mem.Allocator, v: *const Voice) ![]u8 {
     try out.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, "  \"formant\": {{\"base_f0_hz\":{d:.2},\"open_quotient\":{d:.3}}},\n", .{
         v.formant.base_f0_hz, v.formant.open_quotient,
     }));
-    try out.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, "  \"fx\": {{\"enabled\":{},\"high_pass_hz\":{d:.1},\"reverb\":{{\"preset\":\"{s}\",\"wet\":{d:.3},\"predelay_ms\":{d}}},\"divine_layer\":{{\"enabled\":{},\"sub_octave_db\":{d:.1},\"chorus_wet\":{d:.3}}},\"loudness_lufs\":{d:.1},\"true_peak_db\":{d:.1}}}\n}}\n", .{
+
+    // Full lossless FX chain serialization
+    try out.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, "  \"fx\": {{\"enabled\":{},\"high_pass_hz\":{d:.1},\"trim_silence\":{},\"eq\":[", .{
         v.fx.enabled,
         v.fx.high_pass_hz,
+        v.fx.trim_silence,
+    }));
+    const eq_n = @min(v.fx.eq_count, v.fx.eq_bands.len);
+    for (0..eq_n) |i| {
+        const b = v.fx.eq_bands[i];
+        if (i > 0) try out.append(allocator, ',');
+        try out.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, "{{\"type\":\"{s}\",\"freq_hz\":{d:.1},\"gain_db\":{d:.2},\"q\":{d:.3}}}", .{
+            @tagName(b.filter_type),
+            b.freq_hz,
+            b.gain_db,
+            b.q,
+        }));
+    }
+    try out.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, "],\"deesser\":{{\"enabled\":{},\"freq_hz\":{d:.1},\"threshold_db\":{d:.1}}},\"compressor\":{{\"enabled\":{},\"threshold_db\":{d:.1},\"ratio\":{d:.2},\"attack_ms\":{d:.1},\"release_ms\":{d:.1}}},\"saturation\":{{\"mode\":\"{s}\",\"drive\":{d:.3}}},\"reverb\":{{\"preset\":\"{s}\",\"wet\":{d:.3},\"predelay_ms\":{d}}},\"divine_layer\":{{\"enabled\":{},\"sub_octave_db\":{d:.1},\"chorus_wet\":{d:.3}}},\"loudness_lufs\":{d:.1},\"true_peak_db\":{d:.1}}}", .{
+        v.fx.deesser_enabled,
+        v.fx.deesser_freq_hz,
+        v.fx.deesser_threshold_db,
+        v.fx.compressor_enabled,
+        v.fx.compressor_threshold_db,
+        v.fx.compressor_ratio,
+        v.fx.compressor_attack_ms,
+        v.fx.compressor_release_ms,
+        @tagName(v.fx.saturation_mode),
+        v.fx.saturation_drive,
         @tagName(v.fx.reverb_preset),
         v.fx.reverb_wet,
         v.fx.reverb_predelay_ms,
@@ -246,6 +285,37 @@ pub fn writeVoiceJson(allocator: std.mem.Allocator, v: *const Voice) ![]u8 {
         v.fx.loudness_lufs,
         v.fx.true_peak_db,
     }));
+
+    if (v.styles.len > 0) {
+        try out.appendSlice(allocator, ",\n  \"styles\": {");
+        for (v.styles, 0..) |st, i| {
+            if (i > 0) try out.append(allocator, ',');
+            try appendJsonStr(&out, allocator, st.name);
+            try out.appendSlice(allocator, ":{");
+            var first_f = true;
+            if (st.speaking_rate) |x| {
+                try out.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, "\"speaking_rate\":{d:.3}", .{x}));
+                first_f = false;
+            }
+            if (st.pitch_semitones) |x| {
+                if (!first_f) try out.append(allocator, ',');
+                try out.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, "\"pitch_semitones\":{d:.3}", .{x}));
+                first_f = false;
+            }
+            if (st.expressiveness) |x| {
+                if (!first_f) try out.append(allocator, ',');
+                try out.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, "\"expressiveness\":{d:.3}", .{x}));
+                first_f = false;
+            }
+            if (st.reverb_wet) |x| {
+                if (!first_f) try out.append(allocator, ',');
+                try out.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, "\"reverb_wet\":{d:.3}", .{x}));
+            }
+            try out.append(allocator, '}');
+        }
+        try out.append(allocator, '}');
+    }
+    try out.appendSlice(allocator, "\n}\n");
     return out.toOwnedSlice(allocator);
 }
 
@@ -412,11 +482,17 @@ fn appendJsonStr(buf: *std.ArrayList(u8), allocator: std.mem.Allocator, s: []con
     try buf.append(allocator, '"');
 }
 
-test "zvoice binary pack round-trip and SHA-256 tamper detection" {
+test "zvoice binary pack round-trip preserves EQ, saturation, styles, and detects SHA-256 tamper" {
     const a = std.testing.allocator;
     const blend = @import("blend.zig");
     var style = blend.deterministicBaseStyle("settlers.jupiter");
-    var v = try parseVoiceJson(a, "{\"id\":\"settlers.jupiter\",\"name\":\"Jupiter\",\"prosody\":{\"pitch_semitones\":-2.5}}");
+    const recipe =
+        \\{"id":"settlers.jupiter","name":"Jupiter","prosody":{"pitch_semitones":-2.5},
+        \\ "fx":{"eq":[{"type":"low_shelf","freq_hz":160,"gain_db":3.5,"q":0.7}],
+        \\       "saturation":{"mode":"tube","drive":0.25},"compressor":{"enabled":true,"threshold_db":-18,"ratio":3.0}},
+        \\ "styles":{"commanding":{"speaking_rate":0.88,"pitch_semitones":-3.0,"expressiveness":1.4}}}
+    ;
+    var v = try parseVoiceJson(a, recipe);
     defer v.deinit(a);
     v.style_rows = 1;
     v.style_vector = try a.dupe(f32, &style);
@@ -428,6 +504,11 @@ test "zvoice binary pack round-trip and SHA-256 tamper detection" {
     defer reloaded.deinit(a);
     try std.testing.expectEqualStrings("settlers.jupiter", reloaded.id);
     try std.testing.expectEqual(@as(usize, 1), reloaded.style_rows);
+    try std.testing.expectEqual(@as(usize, 1), reloaded.fx.eq_count);
+    try std.testing.expectApproxEqAbs(@as(f32, 3.5), reloaded.fx.eq_bands[0].gain_db, 0.05);
+    try std.testing.expectEqual(voice_mod.SaturationMode.tube, reloaded.fx.saturation_mode);
+    try std.testing.expectEqual(@as(usize, 1), reloaded.styles.len);
+    try std.testing.expectEqualStrings("commanding", reloaded.styles[0].name);
     try std.testing.expectApproxEqAbs(style[42], reloaded.style_vector[42], 1e-6);
 
     // Flip 1 byte in payload -> must fail with CorruptVoicePack

@@ -118,6 +118,8 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     var pitch: f32 = 0.0;
     var eng_pref: tts.voice.Voice.EnginePreference = .auto;
     var play_audio: bool = false;
+    var stdin_buf: std.ArrayList(u8) = .empty;
+    defer stdin_buf.deinit(gpa);
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
@@ -148,6 +150,17 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
             eng_pref = tts.voice.Voice.EnginePreference.parse(args[i]);
         } else if (std.mem.eql(u8, a, "--play")) {
             play_audio = true;
+        } else if (std.mem.eql(u8, a, "--stdin") or std.mem.eql(u8, a, "-")) {
+            stdin_buf.clearRetainingCapacity();
+            var tmp: [4096]u8 = undefined;
+            const stdin_file = std.Io.File.stdin();
+            while (true) {
+                const rn = stdin_file.readStreaming(io, &.{&tmp}) catch 0;
+                if (rn == 0) break;
+                try stdin_buf.appendSlice(gpa, tmp[0..rn]);
+                if (stdin_buf.items.len > 256 * 1024) break;
+            }
+            text = std.mem.trim(u8, stdin_buf.items, " \t\r\n");
         } else if (text == null and a.len > 0 and a[0] != '-') {
             text = a;
         }

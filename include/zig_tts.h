@@ -92,6 +92,8 @@ typedef struct ztts_synth_options_v1 {
 
 uint32_t ztts_version_v1(void);
 const char *ztts_last_error_v1(void);
+size_t ztts_preset_count_v1(void);
+const char *ztts_preset_id_v1(size_t index);
 
 ztts_status_t ztts_engine_create_v1(const ztts_engine_options_v1 *opts, ztts_engine_t **out);
 void ztts_engine_destroy_v1(ztts_engine_t *engine);

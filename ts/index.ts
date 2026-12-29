@@ -1,13 +1,14 @@
 /**
  * Bun FFI binding for `zig-tts` (`libzig-tts`).
  *
- * Looks up `zig-out/lib` first, then `prebuilt/<platform>/`, providing zero-copy voice creation,
- * blending, cloning, and speech synthesis with explicit `Symbol.dispose` (`using`) cleanup.
+ * Looks up `zig-out/lib` first, then `prebuilt/<platform>/`, providing zero-copy voice preset
+ * discovery, SLERP voice blending, custom voice cloning, full synthesis options, clause-by-clause
+ * streaming, and explicit `Symbol.dispose` (`using`) cleanup.
  */
 import { existsSync } from 'node:fs'
 import { arch, platform } from 'node:os'
 import { join } from 'node:path'
-import { CString, dlopen, FFIType, ptr, read, suffix, toArrayBuffer } from 'bun:ffi'
+import { CString, dlopen, FFIType, JSCallback, ptr, suffix, toArrayBuffer } from 'bun:ffi'
 
 const NAME = 'zig-tts'
 const LIB_FILE = suffix === 'dll' ? `${NAME}.dll` : `lib${NAME}.${suffix}`
@@ -44,14 +45,18 @@ export function ttsBinaryPath(root = join(import.meta.dir, '..')): string | null
 const symbols = {
   ztts_version_v1: { args: [], returns: FFIType.u32 },
   ztts_last_error_v1: { args: [], returns: FFIType.ptr },
+  ztts_preset_count_v1: { args: [], returns: FFIType.u64 },
+  ztts_preset_id_v1: { args: [FFIType.u64], returns: FFIType.ptr },
   ztts_engine_create_v1: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_engine_destroy_v1: { args: [FFIType.ptr], returns: FFIType.void },
   ztts_voice_load_preset_v1: { args: [FFIType.ptr, FFIType.cstring, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_load_bytes_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+  ztts_voice_blend_v1: { args: [FFIType.ptr, FFIType.cstring, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_clone_pcm_v1: { args: [FFIType.ptr, FFIType.cstring, FFIType.ptr, FFIType.u64, FFIType.u32, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_pack_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_destroy_v1: { args: [FFIType.ptr], returns: FFIType.void },
   ztts_synthesize_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+  ztts_synthesize_stream_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_audio_samples_v1: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.ptr },
   ztts_audio_sample_rate_v1: { args: [FFIType.ptr], returns: FFIType.u32 },
   ztts_audio_ipa_v1: { args: [FFIType.ptr], returns: FFIType.ptr },
@@ -83,6 +88,50 @@ export const Format = {
 
 export type AudioFormatName = keyof typeof Format
 
+export const EngineKind = {
+  auto: 0,
+  kokoro: 1,
+  vits: 2,
+  formant: 3,
+} as const
+
+export interface SynthOptions {
+  engine?: keyof typeof EngineKind
+  locale?: 'en' | 'de' | 'fr'
+  style?: string
+  speed?: number
+  pitchSemitones?: number
+  sampleRate?: number
+  seed?: number
+  applyFx?: boolean
+  strictMarkup?: boolean
+}
+
+export interface BlendEntry {
+  voiceId: string
+  weight: number
+  prosodyWeight?: number
+}
+
+export interface VoiceTraits {
+  age?: number
+  depth?: number
+  warmth?: number
+  rasp?: number
+  breathiness?: number
+  expressiveness?: number
+  speakingRate?: number
+  pitchSemitones?: number
+  formantShift?: number
+}
+
+export interface StreamChunk {
+  samples: Float32Array
+  sampleRate: number
+  clauseIndex: number
+  totalClauses: number
+}
+
 export class TtsError extends Error {
   constructor(public readonly status: number, detail?: string) {
     super(`zig-tts failed (status ${status})${detail ? `: ${detail}` : ''}`)
@@ -96,6 +145,44 @@ function lastError(): string {
 
 export function version(): number {
   return lib.symbols.ztts_version_v1()
+}
+
+export function listPresets(): string[] {
+  const count = Number(lib.symbols.ztts_preset_count_v1())
+  const out: string[] = []
+  for (let i = 0; i < count; i++) {
+    const p = lib.symbols.ztts_preset_id_v1(i)
+    if (p) out.push(new CString(p).toString())
+  }
+  return out
+}
+
+function encodeSynthOptions(opts?: SynthOptions): { buf: ArrayBuffer, keep: Uint8Array[] } | null {
+  if (!opts) return null
+  // Layout of ztts_synth_options_v1 (56 bytes on 64-bit)
+  const buf = new ArrayBuffer(56)
+  const dv = new DataView(buf)
+  const keep: Uint8Array[] = []
+  dv.setUint32(0, 56, true)
+  dv.setUint32(4, opts.engine ? EngineKind[opts.engine] : 0, true)
+  if (opts.locale) {
+    const lb = Buffer.from(`${opts.locale}\0`)
+    keep.push(lb)
+    dv.setBigUint64(8, BigInt(ptr(lb)), true)
+  }
+  if (opts.style) {
+    const sb = Buffer.from(`${opts.style}\0`)
+    keep.push(sb)
+    dv.setBigUint64(16, BigInt(ptr(sb)), true)
+  }
+  dv.setFloat32(24, opts.speed ?? 0.0, true)
+  dv.setFloat32(28, opts.pitchSemitones ?? 0.0, true)
+  dv.setUint32(32, opts.sampleRate ?? 0, true)
+  dv.setUint32(36, 0, true)
+  dv.setBigUint64(40, BigInt(opts.seed ?? 1), true)
+  dv.setUint8(48, opts.applyFx === false ? 0 : 1)
+  dv.setUint8(49, opts.strictMarkup ? 1 : 0)
+  return { buf, keep }
 }
 
 const outPtr = new BigUint64Array(1)
@@ -144,6 +231,11 @@ export class SynthesizedAudio {
     const p = lib.symbols.ztts_audio_ipa_v1(this.#handle)
     return p ? new CString(p).toString() : ''
   }
+  get durationSeconds(): number {
+    lib.symbols.ztts_audio_samples_v1(this.#handle, ptr(outLen))
+    const sr = this.sampleRate
+    return sr > 0 ? Number(outLen[0]!) / sr : 0
+  }
   samples(): Float32Array {
     const p = lib.symbols.ztts_audio_samples_v1(this.#handle, ptr(outLen))
     const len = Number(outLen[0]!)
@@ -180,6 +272,9 @@ export class TtsEngine {
     if (rc !== 0) throw new TtsError(rc, lastError())
     return new TtsEngine(outPtr[0]!)
   }
+  listPresets(): string[] {
+    return listPresets()
+  }
   loadPreset(id: string): Voice {
     const rc = lib.symbols.ztts_voice_load_preset_v1(this.#handle, Buffer.from(`${id}\0`), ptr(outPtr))
     if (rc !== 0) throw new TtsError(rc, lastError())
@@ -191,16 +286,111 @@ export class TtsEngine {
     if (rc !== 0) throw new TtsError(rc, lastError())
     return new Voice(outPtr[0]!)
   }
+  blend(name: string, entries: BlendEntry[], traits?: VoiceTraits): Voice {
+    if (entries.length === 0 || entries.length > 16) throw new Error('zig-tts: blend requires 1..16 entries')
+    // ztts_blend_entry_v1: 16 bytes (ptr voice_id, f32 weight, f32 prosody_weight)
+    const entryBuf = new ArrayBuffer(entries.length * 16)
+    const dv = new DataView(entryBuf)
+    const keep: Uint8Array[] = []
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i]!
+      const idBuf = Buffer.from(`${e.voiceId}\0`)
+      keep.push(idBuf)
+      dv.setBigUint64(i * 16, BigInt(ptr(idBuf)), true)
+      dv.setFloat32(i * 16 + 8, e.weight, true)
+      dv.setFloat32(i * 16 + 12, e.prosodyWeight ?? -1.0, true)
+    }
+
+    let traitsBuf: ArrayBuffer | null = null
+    if (traits) {
+      // ztts_voice_traits_v1: 40 bytes
+      traitsBuf = new ArrayBuffer(40)
+      const tv = new DataView(traitsBuf)
+      tv.setUint32(0, 40, true)
+      tv.setFloat32(4, traits.age ?? 0, true)
+      tv.setFloat32(8, traits.depth ?? 0, true)
+      tv.setFloat32(12, traits.warmth ?? 0, true)
+      tv.setFloat32(16, traits.rasp ?? 0, true)
+      tv.setFloat32(20, traits.breathiness ?? 0, true)
+      tv.setFloat32(24, traits.expressiveness ?? 1.0, true)
+      tv.setFloat32(28, traits.speakingRate ?? 1.0, true)
+      tv.setFloat32(32, traits.pitchSemitones ?? 0, true)
+      tv.setFloat32(36, traits.formantShift ?? 1.0, true)
+    }
+
+    const rc = lib.symbols.ztts_voice_blend_v1(
+      this.#handle,
+      Buffer.from(`${name}\0`),
+      ptr(entryBuf),
+      entries.length,
+      traitsBuf ? ptr(traitsBuf) : null,
+      ptr(outPtr),
+    )
+    void keep
+    if (rc !== 0) throw new TtsError(rc, lastError())
+    return new Voice(outPtr[0]!)
+  }
   cloneFromPcm(name: string, pcm: Float32Array, sampleRate: number, refineSteps = 15): Voice {
     const rc = lib.symbols.ztts_voice_clone_pcm_v1(this.#handle, Buffer.from(`${name}\0`), ptr(pcm), pcm.length, sampleRate, refineSteps, ptr(outPtr))
     if (rc !== 0) throw new TtsError(rc, lastError())
     return new Voice(outPtr[0]!)
   }
-  synthesize(voice: Voice, text: string): SynthesizedAudio {
+  synthesize(voice: Voice, text: string, opts?: SynthOptions): SynthesizedAudio {
     const bytes = new TextEncoder().encode(text)
-    const rc = lib.symbols.ztts_synthesize_v1(this.#handle, voice.handle, ptr(bytes), bytes.length, null, ptr(outPtr))
+    const encodedOpts = encodeSynthOptions(opts)
+    const rc = lib.symbols.ztts_synthesize_v1(
+      this.#handle,
+      voice.handle,
+      ptr(bytes),
+      bytes.length,
+      encodedOpts ? ptr(encodedOpts.buf) : null,
+      ptr(outPtr),
+    )
+    void encodedOpts?.keep
     if (rc !== 0) throw new TtsError(rc, lastError())
     return new SynthesizedAudio(outPtr[0]!)
+  }
+  synthesizeStream(
+    voice: Voice,
+    text: string,
+    onChunk: (chunk: StreamChunk) => boolean | void,
+    opts?: SynthOptions,
+  ): void {
+    const bytes = new TextEncoder().encode(text)
+    const encodedOpts = encodeSynthOptions(opts)
+    const cb = new JSCallback(
+      (samplesPtr: number, sampleCount: number, sampleRate: number, clauseIdx: number, totalClauses: number) => {
+        const samples = samplesPtr && sampleCount > 0
+          ? new Float32Array(toArrayBuffer(samplesPtr, 0, Number(sampleCount) * 4)).slice()
+          : new Float32Array(0)
+        const res = onChunk({
+          samples,
+          sampleRate,
+          clauseIndex: Number(clauseIdx),
+          totalClauses: Number(totalClauses),
+        })
+        return res === false ? false : true
+      },
+      {
+        args: [FFIType.ptr, FFIType.u64, FFIType.u32, FFIType.u64, FFIType.u64, FFIType.ptr],
+        returns: FFIType.bool,
+      },
+    )
+    try {
+      const rc = lib.symbols.ztts_synthesize_stream_v1(
+        this.#handle,
+        voice.handle,
+        ptr(bytes),
+        bytes.length,
+        encodedOpts ? ptr(encodedOpts.buf) : null,
+        cb.ptr,
+        null,
+      )
+      void encodedOpts?.keep
+      if (rc !== 0) throw new TtsError(rc, lastError())
+    } finally {
+      cb.close()
+    }
   }
   dispose(): void {
     if (this.#handle) {
@@ -212,5 +402,3 @@ export class TtsEngine {
     this.dispose()
   }
 }
-
-void read

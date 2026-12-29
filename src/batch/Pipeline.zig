@@ -117,7 +117,7 @@ pub fn parseManifest(allocator: std.mem.Allocator, json_bytes: []const u8) !Batc
 /// Compute a deterministic SHA-256 hex digest identifying a batch entry's exact synthesis inputs.
 pub fn entryCacheHex(entry: BatchEntry, voice_json: []const u8, sample_rate: u32) [64]u8 {
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
-    hasher.update("zig-tts-batch-v1|");
+    hasher.update("zig-tts-batch-v2|");
     hasher.update(entry.id);
     hasher.update("|");
     hasher.update(entry.voice);

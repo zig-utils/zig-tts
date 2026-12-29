@@ -93,7 +93,9 @@ pub fn cloneFromPcm(
                     if (lag_base > 0 and lag_sub + 64 < win.len) {
                         const r_base = normalizedAutocorr(win, lag_base);
                         const r_sub = normalizedAutocorr(win, lag_sub);
-                        if (r_sub >= 0.78 * r_base and r_sub > 0.35) {
+                        // Only drop to a subharmonic when its autocorrelation is strictly stronger than
+                        // the detected lag (a true fundamental has r(2T) <= r(T), whereas a harmonic has r(2T) > r(T)).
+                        if (r_sub > r_base + 0.04 and r_sub > 0.40) {
                             f0 = cand;
                             break;
                         }

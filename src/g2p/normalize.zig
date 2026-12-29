@@ -62,23 +62,109 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
             continue;
         }
 
-        // Numbers & percentages
+        // Currency symbols (`$50`, `$12.50`, `€20`, `£10`)
+        if (input[i] == '$' or std.mem.startsWith(u8, input[i..], "€") or std.mem.startsWith(u8, input[i..], "£")) {
+            const sym_len: usize = if (input[i] == '$') 1 else if (std.mem.startsWith(u8, input[i..], "€")) 3 else 2;
+            const unit_sing: []const u8 = if (input[i] == '$') "dollar" else if (std.mem.startsWith(u8, input[i..], "€")) "euro" else "pound";
+            const unit_plur: []const u8 = if (input[i] == '$') "dollars" else if (std.mem.startsWith(u8, input[i..], "€")) "euros" else "pounds";
+            if (i + sym_len < input.len and std.ascii.isDigit(input[i + sym_len])) {
+                var j = i + sym_len;
+                var whole: u64 = 0;
+                var digits: usize = 0;
+                while (j < input.len and (std.ascii.isDigit(input[j]) or (input[j] == ',' and j + 3 < input.len and std.ascii.isDigit(input[j + 1])))) : (j += 1) {
+                    if (input[j] == ',') continue;
+                    if (digits < 12) whole = whole * 10 + (input[j] - '0');
+                    digits += 1;
+                }
+                if (out.items.len > 0 and !std.ascii.isWhitespace(out.items[out.items.len - 1])) try out.append(allocator, ' ');
+                try appendNumber(&out, allocator, whole, locale);
+                try out.append(allocator, ' ');
+                try out.appendSlice(allocator, if (whole == 1) unit_sing else unit_plur);
+                if (j + 2 < input.len and input[j] == '.' and std.ascii.isDigit(input[j + 1]) and std.ascii.isDigit(input[j + 2])) {
+                    const cents: u64 = @as(u64, input[j + 1] - '0') * 10 + @as(u64, input[j + 2] - '0');
+                    j += 3;
+                    if (cents > 0) {
+                        try out.appendSlice(allocator, " and ");
+                        try appendNumber(&out, allocator, cents, locale);
+                        try out.appendSlice(allocator, if (cents == 1) " cent" else " cents");
+                    }
+                }
+                i = j;
+                continue;
+            }
+        }
+
+        // Numbers, thousands separators (`1,250`), times (`14:30`), decimals (`3.14`), ordinals (`21st`), & percentages
         if (std.ascii.isDigit(input[i])) {
             var j = i;
-            while (j < input.len and std.ascii.isDigit(input[j])) j += 1;
-            const num_str = input[i..j];
-            const val = std.fmt.parseInt(u64, num_str, 10) catch null;
-            if (val) |n| {
-                // Check trailing ordinal suffix (EN: st/nd/rd/th) or percent
+            var whole: u64 = 0;
+            var digits: usize = 0;
+            var ok_num = true;
+            while (j < input.len) : (j += 1) {
+                if (std.ascii.isDigit(input[j])) {
+                    if (digits < 12) {
+                        whole = whole * 10 + (input[j] - '0');
+                    } else {
+                        ok_num = false;
+                    }
+                    digits += 1;
+                } else if (input[j] == ',' and j + 3 < input.len and std.ascii.isDigit(input[j + 1]) and std.ascii.isDigit(input[j + 2]) and std.ascii.isDigit(input[j + 3])) {
+                    continue;
+                } else {
+                    break;
+                }
+            }
+            if (ok_num and digits > 0) {
+                if (out.items.len > 0 and !std.ascii.isWhitespace(out.items[out.items.len - 1])) {
+                    try out.append(allocator, ' ');
+                }
+                // Time (`HH:MM`)
+                if (whole <= 23 and j + 2 < input.len and input[j] == ':' and std.ascii.isDigit(input[j + 1]) and std.ascii.isDigit(input[j + 2]) and (j + 3 == input.len or !std.ascii.isDigit(input[j + 3]))) {
+                    const mins: u64 = @as(u64, input[j + 1] - '0') * 10 + @as(u64, input[j + 2] - '0');
+                    if (mins < 60) {
+                        try appendNumber(&out, allocator, whole, locale);
+                        if (mins == 0 and locale == .en) {
+                            try out.appendSlice(allocator, " o'clock");
+                        } else if (mins > 0) {
+                            if (mins < 10 and locale == .en) try out.appendSlice(allocator, " oh ") else try out.append(allocator, ' ');
+                            try appendNumber(&out, allocator, mins, locale);
+                        }
+                        i = j + 3;
+                        continue;
+                    }
+                }
+                // Decimal (`3.14`)
+                if (j + 1 < input.len and input[j] == '.' and std.ascii.isDigit(input[j + 1])) {
+                    try appendNumber(&out, allocator, whole, locale);
+                    try out.appendSlice(allocator, switch (locale) {
+                        .en => " point",
+                        .de => " Komma",
+                        .fr => " virgule",
+                    });
+                    j += 1;
+                    while (j < input.len and std.ascii.isDigit(input[j])) : (j += 1) {
+                        try out.append(allocator, ' ');
+                        try appendNumber(&out, allocator, input[j] - '0', locale);
+                    }
+                    i = j;
+                    continue;
+                }
+                // English ordinal (`1st`, `2nd`, `3rd`, `4th`, `21st`)
+                if (locale == .en and j + 2 <= input.len) {
+                    const suf = input[j .. j + 2];
+                    const end_boundary = (j + 2 == input.len or !std.ascii.isAlphabetic(input[j + 2]));
+                    if (end_boundary and (std.ascii.eqlIgnoreCase(suf, "st") or std.ascii.eqlIgnoreCase(suf, "nd") or std.ascii.eqlIgnoreCase(suf, "rd") or std.ascii.eqlIgnoreCase(suf, "th"))) {
+                        try appendOrdinalEn(&out, allocator, whole);
+                        i = j + 2;
+                        continue;
+                    }
+                }
                 var is_percent = false;
                 if (j < input.len and input[j] == '%') {
                     is_percent = true;
                     j += 1;
                 }
-                if (out.items.len > 0 and !std.ascii.isWhitespace(out.items[out.items.len - 1])) {
-                    try out.append(allocator, ' ');
-                }
-                try appendNumber(&out, allocator, n, locale);
+                try appendNumber(&out, allocator, whole, locale);
                 if (is_percent) {
                     try out.appendSlice(allocator, switch (locale) {
                         .en => " percent",
@@ -188,6 +274,39 @@ pub fn appendNumber(out: *std.ArrayList(u8), allocator: std.mem.Allocator, n: u6
         .en => try appendNumberEn(out, allocator, n),
         .de => try appendNumberDe(out, allocator, n),
         .fr => try appendNumberFr(out, allocator, n),
+    }
+}
+
+fn appendOrdinalEn(out: *std.ArrayList(u8), allocator: std.mem.Allocator, n: u64) !void {
+    const ord_ones = [_][]const u8{
+        "zeroth",    "first",     "second",      "third",      "fourth",
+        "fifth",     "sixth",     "seventh",     "eighth",     "ninth",
+        "tenth",     "eleventh",  "twelfth",     "thirteenth", "fourteenth",
+        "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth",
+    };
+    const ord_tens = [_][]const u8{ "", "", "twentieth", "thirtieth", "fortieth", "fiftieth", "sixtieth", "seventieth", "eightieth", "ninetieth" };
+    const tens = [_][]const u8{ "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety" };
+    if (n < 20) {
+        try out.appendSlice(allocator, ord_ones[n]);
+    } else if (n < 100) {
+        if (n % 10 == 0) {
+            try out.appendSlice(allocator, ord_tens[n / 10]);
+        } else {
+            try out.appendSlice(allocator, tens[n / 10]);
+            try out.append(allocator, ' ');
+            try out.appendSlice(allocator, ord_ones[n % 10]);
+        }
+    } else if (n < 1000) {
+        try appendNumberEn(out, allocator, n / 100);
+        if (n % 100 == 0) {
+            try out.appendSlice(allocator, " hundredth");
+        } else {
+            try out.appendSlice(allocator, " hundred ");
+            try appendOrdinalEn(out, allocator, n % 100);
+        }
+    } else {
+        try appendNumberEn(out, allocator, n);
+        try out.appendSlice(allocator, "th");
     }
 }
 
@@ -377,11 +496,11 @@ pub fn splitClauses(allocator: std.mem.Allocator, text: []const u8, max_chars: u
     return list.toOwnedSlice(allocator);
 }
 
-test "normalizeText expands numbers, percentages, and Roman numerals in EN/DE/FR" {
+test "normalizeText expands numbers, ordinals, currency, times, decimals, and Roman numerals in EN/DE/FR" {
     const a = std.testing.allocator;
-    const en = try normalizeText(a, "Settlers III reaches 120%!", .en);
+    const en = try normalizeText(a, "Settlers III reaches 120%! 1st legion has $50.25 at 9:05, ratio 3.14, 1,250 gold.", .en);
     defer a.free(en);
-    try std.testing.expectEqualStrings("Settlers three reaches one hundred twenty percent!", en);
+    try std.testing.expectEqualStrings("Settlers three reaches one hundred twenty percent! first legion has fifty dollars and twenty five cents at nine oh five, ratio three point one four, one thousand two hundred fifty gold.", en);
 
     const de = try normalizeText(a, "88 Goldbarren", .de);
     defer a.free(de);

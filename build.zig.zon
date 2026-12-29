@@ -6,8 +6,8 @@
 
     .dependencies = .{
         .tensor = .{
-            .url = "https://github.com/zig-utils/zig-tensor/archive/a2fb74507eb7733712b608a43446f849af486f8a.tar.gz",
-            .hash = "zig_tensor-0.1.0-Th4Fn7UhBwA8upo9V4bbYktYT5GaoywRyDWkmnOD4x3-",
+            .url = "https://github.com/zig-utils/zig-tensor/archive/c193d936a3ce76f062f9a0b92c20910b001a7cc2.tar.gz",
+            .hash = "zig_tensor-0.1.0-Th4Fn19IBwB17-r5pLBAPEQTFs_XmpdM-Nj3bePSiWlX",
         },
         .audio = .{
             .url = "https://github.com/zig-utils/zig-audio/archive/565aacee8c891a2e7ced77a07c2b75013dfdc600.tar.gz",

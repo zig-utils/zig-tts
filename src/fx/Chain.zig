@@ -204,31 +204,43 @@ pub fn processChain(
         out[out.len - 1 - i] *= w;
     }
 
+    // Measure final post-limiter LUFS accurately
+    var final_lufs: f32 = measured_lufs + gain_db;
+    {
+        var post_meter = try audio.LoudnessMeter.init(allocator, sample_rate, 1);
+        defer post_meter.deinit();
+        post_meter.process(out);
+        const post_res = post_meter.getResult();
+        if (post_res.integrated > -65.0) final_lufs = post_res.integrated;
+    }
+
     return .{
         .pcm = out,
         .report = .{
-            .integrated_lufs = measured_lufs + gain_db,
+            .integrated_lufs = final_lufs,
             .true_peak_db = if (peak > 1e-9) 20.0 * @log10(peak) else -100.0,
             .gain_applied_db = gain_db,
         },
     };
 }
 
-/// Subtle sub-octave chest harmonic + gentle modulated delay chorus for mythic/deity voices
-/// (Jupiter, Horus, Ch'ih-Yu, Q'nqüra, The Council, Ethereal Oracle).
+/// Subtle sub-octave chest harmonic (envelope-gated & soft-saturated) + fractional-delay
+/// smooth chorus shimmer for mythic/deity voices (Jupiter, Horus, Ch'ih-Yu, Q'nqüra, The Council).
 fn applyDivineLayer(buf: []f32, sample_rate: u32, sub_db: f32, chorus_wet: f32) void {
     const sub_gain = math.pow(f32, 10.0, math.clamp(sub_db, -40.0, -10.0) / 20.0);
     const wet = math.clamp(chorus_wet, 0.0, 0.25);
 
-    // Sub-octave divider via zero-crossing sign toggle + low-pass (~220 Hz)
+    // Sub-octave divider via zero-crossing sign toggle + low-pass (~210 Hz) + smooth envelope gate
     var lp_in: f32 = 0.0;
     var lp_sub: f32 = 0.0;
+    var env: f32 = 0.0;
     var prev_sign: bool = false;
     var toggle: f32 = 1.0;
     const sr_f: f32 = @floatFromInt(sample_rate);
-    const alpha_lp = 1.0 - @exp(-2.0 * math.pi * 220.0 / sr_f);
+    const alpha_lp = 1.0 - @exp(-2.0 * math.pi * 210.0 / sr_f);
+    const alpha_env = 1.0 - @exp(-2.0 * math.pi * 18.0 / sr_f);
 
-    // Micro-chorus ring buffer (max 35 ms)
+    // Fractional-delay micro-chorus ring buffer (max 42 ms, zero zipper artifacts)
     const max_delay = 1024;
     var ring: [max_delay]f32 = @splat(0.0);
     var rpos: usize = 0;
@@ -236,17 +248,22 @@ fn applyDivineLayer(buf: []f32, sample_rate: u32, sub_db: f32, chorus_wet: f32) 
     for (0..buf.len) |i| {
         const x = buf[i];
         lp_in += alpha_lp * (x - lp_in);
+        env += alpha_env * (@abs(lp_in) - env);
         const cur_sign = lp_in >= 0.0;
         if (cur_sign and !prev_sign) toggle = -toggle;
         prev_sign = cur_sign;
-        const raw_sub = lp_in * toggle;
+        const gate = math.clamp((env - 0.004) / 0.025, 0.0, 1.0);
+        const raw_sub = math.tanh(lp_in * toggle * 1.4) * gate;
         lp_sub += alpha_lp * (raw_sub - lp_sub);
 
         ring[rpos] = x;
-        const lfo = 0.5 + 0.5 * @sin(2.0 * math.pi * 0.45 * @as(f32, @floatFromInt(i)) / sr_f);
-        const delay_samp: usize = @intFromFloat(math.clamp((11.0 + 5.0 * lfo) * sr_f / 1000.0, 1.0, @as(f32, max_delay - 2)));
-        const read_idx = (rpos + max_delay - delay_samp) % max_delay;
-        const delayed = ring[read_idx];
+        const lfo = 0.5 + 0.5 * @sin(2.0 * math.pi * 0.42 * @as(f32, @floatFromInt(i)) / sr_f);
+        const delay_f = math.clamp((11.5 + 4.5 * lfo) * sr_f / 1000.0, 1.0, @as(f32, max_delay - 3));
+        const d0: usize = @intFromFloat(@floor(delay_f));
+        const frac: f32 = delay_f - @floor(delay_f);
+        const idx0 = (rpos + max_delay - d0) % max_delay;
+        const idx1 = (rpos + max_delay - (d0 + 1)) % max_delay;
+        const delayed = ring[idx0] * (1.0 - frac) + ring[idx1] * frac;
         rpos = (rpos + 1) % max_delay;
 
         buf[i] = x + lp_sub * sub_gain + delayed * wet;

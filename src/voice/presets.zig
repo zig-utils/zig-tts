@@ -14,7 +14,7 @@ const blend = @import("blend.zig");
 pub const Voice = voice_mod.Voice;
 
 pub const PresetEntry = struct {
-    id: []const u8,
+    id: [:0]const u8,
     pack_name: []const u8,
     json: []const u8,
 };

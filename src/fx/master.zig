@@ -6,6 +6,7 @@
 const std = @import("std");
 const math = std.math;
 const audio = @import("audio");
+const tensor = @import("tensor");
 
 pub const OutputFormat = enum {
     wav_s16,
@@ -42,7 +43,8 @@ pub const OutputFormat = enum {
     }
 };
 
-/// Resample mono f32 PCM if `target_rate != 0 and target_rate != src_rate`.
+/// Anti-aliased Kaiser-windowed sinc resampling (`zig-tensor.spectral.resampleSinc`)
+/// whenever `target_rate != 0 and target_rate != src_rate`.
 pub fn resampleMonoIfNeeded(
     allocator: std.mem.Allocator,
     pcm: []const f32,
@@ -52,18 +54,8 @@ pub fn resampleMonoIfNeeded(
     if (target_rate == 0 or target_rate == src_rate or pcm.len == 0) {
         return .{ .data = try allocator.dupe(f32, pcm), .rate = src_rate };
     }
-    const ratio: f64 = @as(f64, @floatFromInt(target_rate)) / @as(f64, @floatFromInt(src_rate));
-    const out_len: usize = @max(1, @as(usize, @intFromFloat(@round(@as(f64, @floatFromInt(pcm.len)) * ratio))));
-    const out = try allocator.alloc(f32, out_len);
-    const inv_ratio = 1.0 / ratio;
-    for (0..out_len) |i| {
-        const pos = @as(f64, @floatFromInt(i)) * inv_ratio;
-        const idx0: usize = @min(@as(usize, @intFromFloat(@floor(pos))), pcm.len - 1);
-        const idx1: usize = @min(idx0 + 1, pcm.len - 1);
-        const frac: f32 = @floatCast(pos - @floor(pos));
-        out[i] = pcm[idx0] * (1.0 - frac) + pcm[idx1] * frac;
-    }
-    return .{ .data = out, .rate = target_rate };
+    const resampled = try tensor.spectral.resampleSinc(allocator, pcm, src_rate, target_rate, 16);
+    return .{ .data = resampled, .rate = target_rate };
 }
 
 /// Encode mono float32 PCM into the requested container/stream format.
