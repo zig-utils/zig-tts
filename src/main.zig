@@ -53,7 +53,7 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, cmd, "serve")) {
         try cmdServe(gpa, io, out, args[2..], false, 8080);
     } else if (std.mem.eql(u8, cmd, "models")) {
-        try cmdModels(gpa, io, out, args[2..]);
+        try cmdModels(gpa, io, init.environ_map, out, args[2..]);
     } else {
         try out.print("Unknown command: {s}\n", .{cmd});
         try printHelp(out);
@@ -665,7 +665,7 @@ fn cmdServe(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     }
 }
 
-fn cmdModels(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []const []const u8) !void {
+fn cmdModels(gpa: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, out: *std.Io.Writer, args: []const []const u8) !void {
     const sub: []const u8 = if (args.len > 0) args[0] else "list";
     if (std.mem.eql(u8, sub, "list")) {
         for (tts.model.hub.catalog) |p| {
@@ -681,7 +681,7 @@ fn cmdModels(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []co
     }
     if (std.mem.eql(u8, sub, "get") and args.len >= 2) {
         const alias = args[1];
-        var cache_dir: ?[]const u8 = null;
+        var cache_dir: ?[]const u8 = environ.get("ZTTS_CACHE_DIR");
         var force = false;
         var i: usize = 2;
         while (i < args.len) : (i += 1) {

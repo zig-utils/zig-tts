@@ -1,6 +1,7 @@
 //! Model & Voice-Bank Catalog, Cache Resolution (`ZTTS_CACHE_DIR` / `.ztts-models`),
 //! SHA-256 Verification, and Safetensors -> GGUF Q8_0 Quantizer.
 const std = @import("std");
+const builtin = @import("builtin");
 const tensor = @import("tensor");
 
 pub const ModelPreset = struct {
@@ -86,9 +87,11 @@ pub fn resolveCacheDir(allocator: std.mem.Allocator, custom_dir: ?[]const u8) ![
     if (custom_dir) |d| {
         if (d.len > 0) return allocator.dupe(u8, d);
     }
-    if (std.c.getenv("ZTTS_CACHE_DIR")) |env_ptr| {
-        const env_val = std.mem.span(env_ptr);
-        if (env_val.len > 0) return allocator.dupe(u8, env_val);
+    if (comptime builtin.link_libc) {
+        if (std.c.getenv("ZTTS_CACHE_DIR")) |env_ptr| {
+            const env_val = std.mem.span(env_ptr);
+            if (env_val.len > 0) return allocator.dupe(u8, env_val);
+        }
     }
     return allocator.dupe(u8, ".ztts-models");
 }
