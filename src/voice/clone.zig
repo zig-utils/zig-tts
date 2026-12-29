@@ -47,9 +47,12 @@ pub fn cloneFromPcm(
 ) !CloneResult {
     if (sample_rate < 8000 or sample_rate > 192000 or raw_pcm.len == 0) return error.InvalidAudio;
 
-    // 1. Copy, remove DC, trim leading/trailing silence
+    // 1. Copy, sanitize non-finite values, remove DC, trim leading/trailing silence
     const pcm = try allocator.dupe(f32, raw_pcm);
     defer allocator.free(pcm);
+    for (pcm) |*s| {
+        if (!math.isFinite(s.*)) s.* = 0.0;
+    }
     audio.processing.removeDcOffset(pcm, 0.995);
 
     var start: usize = 0;
@@ -129,6 +132,8 @@ pub fn cloneFromPcm(
     var mel_std: [80]f32 = @splat(0.0);
     var centroid_num: f64 = 0.0;
     var centroid_den: f64 = 0.0;
+    const mel_lo = hzToMelSlaney(50.0);
+    const mel_hi = hzToMelSlaney(@as(f64, mel_fmax));
     for (0..80) |m| {
         var s: f64 = 0.0;
         for (0..mel.n_frames) |f| s += mel.data[m * mel.n_frames + f];
@@ -141,7 +146,8 @@ pub fn cloneFromPcm(
         mel_mean[m] = @floatCast(mean);
         mel_std[m] = @floatCast(@sqrt(vs / @as(f64, @floatFromInt(@max(mel.n_frames, 1)))));
         const lin_e = @exp(math.clamp(mean, -10.0, 6.0));
-        centroid_num += lin_e * (@as(f64, @floatFromInt(m)) / 79.0 * 7950.0 + 50.0);
+        const bin_hz = melToHzSlaney(mel_lo + (@as(f64, @floatFromInt(m)) / 79.0) * (mel_hi - mel_lo));
+        centroid_num += lin_e * bin_hz;
         centroid_den += lin_e;
     }
     const centroid_hz: f32 = if (centroid_den > 1e-8) @floatCast(centroid_num / centroid_den) else 1800.0;
@@ -268,6 +274,7 @@ pub fn cloneFromAudioBytes(
     else
         return error.UnsupportedFormat;
     defer frame.deinit();
+    if (frame.num_samples == 0 or frame.channels == 0) return error.InvalidAudio;
 
     const mono = try allocator.alloc(f32, frame.num_samples);
     defer allocator.free(mono);
@@ -277,6 +284,22 @@ pub fn cloneFromAudioBytes(
         mono[i] = acc / @as(f32, @floatFromInt(@max(frame.channels, 1)));
     }
     return cloneFromPcm(allocator, mono, frame.sample_rate, opts);
+}
+
+fn hzToMelSlaney(hz: f64) f64 {
+    const f_sp: f64 = 200.0 / 3.0;
+    const min_log_hz: f64 = 1000.0;
+    const min_log_mel: f64 = min_log_hz / f_sp;
+    const logstep: f64 = @log(6.4) / 27.0;
+    return if (hz >= min_log_hz) min_log_mel + @log(hz / min_log_hz) / logstep else hz / f_sp;
+}
+
+fn melToHzSlaney(mel: f64) f64 {
+    const f_sp: f64 = 200.0 / 3.0;
+    const min_log_hz: f64 = 1000.0;
+    const min_log_mel: f64 = min_log_hz / f_sp;
+    const logstep: f64 = @log(6.4) / 27.0;
+    return if (mel >= min_log_mel) min_log_hz * @exp(logstep * (mel - min_log_mel)) else mel * f_sp;
 }
 
 fn normalizedAutocorr(buf: []const f32, lag: usize) f32 {
