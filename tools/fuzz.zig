@@ -16,10 +16,21 @@ pub fn main(init: std.process.Init) !void {
         const len = random.uintLessThan(usize, buf.len + 1);
         random.bytes(buf[0..len]);
 
-        // Fuzz markup parser (lenient + strict SSML)
+        // Fuzz markup parser (lenient + strict SSML) and caption markup stripper
         if (tts.g2p.markup.parseMarkup(init.gpa, buf[0..len], (iter & 1) == 1)) |spans| {
             init.gpa.free(spans);
         } else |_| {}
+        if (tts.g2p.markup.stripMarkup(init.gpa, buf[0..len])) |clean| {
+            init.gpa.free(clean);
+        } else |_| {}
+
+        // Fuzz clause splitter directly on arbitrary bytes
+        if ((iter & 3) == 0 and len <= 256) {
+            if (tts.g2p.normalize.splitClauses(init.gpa, buf[0..len], 64)) |clauses| {
+                for (clauses) |c| init.gpa.free(c.text);
+                init.gpa.free(clauses);
+            } else |_| {}
+        }
 
         // Fuzz multilingual G2P frontends (EN / DE / FR)
         if ((iter & 7) == 0 and len <= 128) {
@@ -34,11 +45,14 @@ pub fn main(init: std.process.Init) !void {
             } else |_| {}
         }
 
-        // Fuzz .zvoice / .voice.json loader
+        // Fuzz .zvoice / .voice.json loader and round-trip JSON serializer
         if (len >= 64 and (iter & 3) == 1) @memcpy(buf[0..4], "ZVCE");
         if (tts.voice.pack.loadFromBytes(init.gpa, buf[0..len])) |v_val| {
             var v = v_val;
-            v.deinit(init.gpa);
+            defer v.deinit(init.gpa);
+            if (tts.voice.pack.writeVoiceJson(init.gpa, &v)) |rejson| {
+                init.gpa.free(rejson);
+            } else |_| {}
         } else |_| {}
 
         // Fuzz .zlex validator & lookup

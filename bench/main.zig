@@ -12,6 +12,24 @@ fn benchG2pPhonemize() void {
     g2p.deinit(std.heap.smp_allocator);
 }
 
+fn benchG2pMultilingualDeFr() void {
+    var de = tts.g2p.frontend.phonemize(std.heap.smp_allocator, "Über 1000 Siedler marschieren 25km zur Goldmine!", .{ .locale = .de }) catch unreachable;
+    sink +%= de.full_ipa.len;
+    de.deinit(std.heap.smp_allocator);
+    var fr = tts.g2p.frontend.phonemize(std.heap.smp_allocator, "Les Égyptiens avancent pendant la nuit avec €12,50.", .{ .locale = .fr }) catch unreachable;
+    sink +%= fr.full_ipa.len;
+    fr.deinit(std.heap.smp_allocator);
+}
+
+fn benchZvoiceRoundTrip() void {
+    const v = &g_voice.?;
+    const packed_bytes = tts.voice.pack.writeZvoice(std.heap.smp_allocator, v) catch unreachable;
+    defer std.heap.smp_allocator.free(packed_bytes);
+    var reloaded = tts.voice.pack.loadFromBytes(std.heap.smp_allocator, packed_bytes) catch unreachable;
+    sink +%= reloaded.style_vector.len;
+    reloaded.deinit(std.heap.smp_allocator);
+}
+
 fn benchFormantJupiter() void {
     const eng = &g_engine.?;
     const v = &g_voice.?;
@@ -56,6 +74,8 @@ pub fn main(init: std.process.Init) !void {
     var suite = bench.BenchmarkSuite.init(init.gpa, init.io);
     defer suite.deinit();
     try suite.add("g2p phonemize en (normalizer + contractions)", benchG2pPhonemize);
+    try suite.add("g2p phonemize de+fr (utf8 casefold + compounds)", benchG2pMultilingualDeFr);
+    try suite.add("zvoice pack + sha256 verify round-trip", benchZvoiceRoundTrip);
     try suite.add("formant synthesize settlers.jupiter (24kHz)", benchFormantJupiter);
     try suite.add("formant + 48kHz kaiser-sinc resample", benchFormant48kSinc);
     try suite.add("stereo 2-speaker dialogue mix", benchStereoDialogue);
