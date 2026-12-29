@@ -96,6 +96,9 @@ pub fn parseManifest(allocator: std.mem.Allocator, json_bytes: []const u8) !Batc
         entries.deinit(allocator);
     }
 
+    var seen_ids = std.StringHashMap(void).init(allocator);
+    defer seen_ids.deinit();
+
     for (entries_v.array.items) |item| {
         if (item != .object) continue;
         const eo = item.object;
@@ -103,6 +106,7 @@ pub fn parseManifest(allocator: std.mem.Allocator, json_bytes: []const u8) !Batc
         const voice_v = eo.get("voice") orelse continue;
         const text_v = eo.get("text") orelse continue;
         if (id_v != .string or voice_v != .string or text_v != .string) continue;
+        if (seen_ids.contains(id_v.string)) return error.DuplicateEntryId;
         const loc: ?vocab.Locale = if (eo.get("locale")) |lv| (if (lv == .string) vocab.Locale.parse(lv.string) else null) else null;
         const style: ?[]u8 = if (eo.get("style")) |sv| (if (sv == .string) try allocator.dupe(u8, sv.string) else null) else null;
         errdefer if (style) |s| allocator.free(s);
@@ -112,18 +116,24 @@ pub fn parseManifest(allocator: std.mem.Allocator, json_bytes: []const u8) !Batc
         errdefer allocator.free(voice_copy);
         const text_copy = try allocator.dupe(u8, text_v.string);
         errdefer allocator.free(text_copy);
-        const speed: f32 = if (eo.get("speed")) |sv| switch (sv) {
+        const raw_speed: f32 = if (eo.get("speed")) |sv| switch (sv) {
             .float => |f| @floatCast(f),
             .integer => |n| @floatFromInt(n),
             else => 0.0,
         } else 0.0;
+        const speed: f32 = if (std.math.isFinite(raw_speed) and raw_speed > 0.0)
+            std.math.clamp(raw_speed, 0.4, 2.5)
+        else
+            0.0;
         const pitch_v = eo.get("pitch_semitones") orelse eo.get("pitch");
-        const pitch_st: f32 = if (pitch_v) |pv| switch (pv) {
+        const raw_pitch: f32 = if (pitch_v) |pv| switch (pv) {
             .float => |f| @floatCast(f),
             .integer => |n| @floatFromInt(n),
             else => 0.0,
         } else 0.0;
+        const pitch_st: f32 = if (std.math.isFinite(raw_pitch)) std.math.clamp(raw_pitch, -12.0, 12.0) else 0.0;
         const seed: u64 = if (eo.get("seed")) |sv| (if (sv == .integer and sv.integer > 0) @intCast(sv.integer) else 1) else 1;
+        try seen_ids.put(id_copy, {});
         try entries.append(allocator, .{
             .id = id_copy,
             .voice = voice_copy,
@@ -163,9 +173,11 @@ pub fn entryCacheHex(entry: BatchEntry, voice_json: []const u8, sample_rate: u32
     hasher.update("|");
     hasher.update(voice_json);
     var extra: [20]u8 = undefined;
+    const norm_speed: f32 = if (entry.speed == 0.0) 0.0 else entry.speed;
+    const norm_pitch: f32 = if (entry.pitch_semitones == 0.0) 0.0 else entry.pitch_semitones;
     std.mem.writeInt(u32, extra[0..4], sample_rate, .little);
-    std.mem.writeInt(u32, extra[4..8], @bitCast(entry.speed), .little);
-    std.mem.writeInt(u32, extra[8..12], @bitCast(entry.pitch_semitones), .little);
+    std.mem.writeInt(u32, extra[4..8], @bitCast(norm_speed), .little);
+    std.mem.writeInt(u32, extra[8..12], @bitCast(norm_pitch), .little);
     std.mem.writeInt(u64, extra[12..20], entry.seed, .little);
     hasher.update(&extra);
     var raw: [32]u8 = undefined;
@@ -224,7 +236,10 @@ pub fn computeLipSyncEnvelope(pcm: []const f32) [16]u8 {
         const s0 = b * pcm.len / 16;
         const s1 = @max(s0 + 1, (b + 1) * pcm.len / 16);
         var sq: f64 = 0.0;
-        for (pcm[s0..@min(s1, pcm.len)]) |v| sq += @as(f64, v) * @as(f64, v);
+        for (pcm[s0..@min(s1, pcm.len)]) |raw_v| {
+            const v: f64 = if (std.math.isFinite(raw_v)) raw_v else 0.0;
+            sq += v * v;
+        }
         const r: f32 = @floatCast(@sqrt(sq / @as(f64, @floatFromInt(@max(s1 - s0, 1)))));
         rms_vals[b] = r;
         if (r > max_rms) max_rms = r;
@@ -459,6 +474,7 @@ pub fn runBatchParallel(
                 const f = try local_cwd.openFile(self.io, entry.voice, .{});
                 defer f.close(self.io);
                 const st = try f.stat(self.io);
+                if (st.size == 0 or st.size > pack.max_pack_bytes) return error.InvalidVoice;
                 const raw = try a.alloc(u8, @intCast(st.size));
                 defer a.free(raw);
                 const n = try f.readPositionalAll(self.io, raw, 0);
