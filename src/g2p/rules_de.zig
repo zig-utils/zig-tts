@@ -15,11 +15,22 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
         }
         break :blk 0;
     };
-    // Count vowel groups so primary stress only marks multi-syllable words
+    // Count vowel groups so primary stress only marks multi-syllable words (exclude ß = 0xC3 0x9F)
     var v_groups: usize = 0;
     var prev_v = false;
-    for (word) |c| {
-        const is_v = (c == 'a' or c == 'e' or c == 'i' or c == 'o' or c == 'u' or c == 'y' or c >= 0x80);
+    var vi: usize = 0;
+    while (vi < word.len) {
+        var is_v = false;
+        if (word[vi] == 0xC3 and vi + 1 < word.len) {
+            const b = word[vi + 1];
+            // ä/ö/ü/Ä/Ö/Ü (not ß = 0x9F)
+            is_v = (b == 0xA4 or b == 0xB6 or b == 0xBC or b == 0x84 or b == 0x96 or b == 0x9C);
+            vi += 2;
+        } else {
+            const c = word[vi];
+            is_v = (c == 'a' or c == 'e' or c == 'i' or c == 'o' or c == 'u' or c == 'y');
+            vi += 1;
+        }
         if (is_v and !prev_v) v_groups += 1;
         prev_v = is_v;
     }
@@ -93,6 +104,17 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             continue;
         }
 
+        // Diminutive -chen is always palatal /çən/ even after back vowels (`frauchen`, `kuchen` excluded by length/stem? wait: `mädchen`, `brötchen`, `häuschen`)
+        if (std.mem.eql(u8, rem, "chen") and i >= 2) {
+            try out.appendSlice(allocator, "çən");
+            i += 4;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "tsch")) {
+            try out.appendSlice(allocator, "tʃ");
+            i += 4;
+            continue;
+        }
         if (std.mem.startsWith(u8, rem, "sch")) {
             try out.appendSlice(allocator, "ʃ");
             i += 3;
@@ -218,17 +240,18 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
         const c = word[i];
         const is_end = (i + 1 == word.len);
         const next: u8 = if (!is_end) word[i + 1] else 0;
+        const coda_devoice = is_end or (i + 2 == word.len and (next == 't' or next == 's'));
         switch (c) {
             'a' => try out.appendSlice(allocator, "a"),
             'e' => try out.appendSlice(allocator, if (is_end) "ə" else "ɛ"),
             'i' => try out.appendSlice(allocator, "ɪ"),
             'o' => try out.appendSlice(allocator, "ɔ"),
             'u' => try out.appendSlice(allocator, "ʊ"),
-            'b' => try out.appendSlice(allocator, if (is_end) "p" else "b"),
+            'b' => try out.appendSlice(allocator, if (coda_devoice) "p" else "b"),
             'c' => try out.appendSlice(allocator, "k"),
-            'd' => try out.appendSlice(allocator, if (is_end) "t" else "d"),
+            'd' => try out.appendSlice(allocator, if (coda_devoice) "t" else "d"),
             'f' => try out.appendSlice(allocator, "f"),
-            'g' => try out.appendSlice(allocator, if (is_end) "k" else "ɡ"),
+            'g' => try out.appendSlice(allocator, if (coda_devoice) "k" else "ɡ"),
             'h' => {
                 // Silent lengthening h after a vowel
                 if (i == 0 or (word[i - 1] != 'a' and word[i - 1] != 'e' and word[i - 1] != 'i' and word[i - 1] != 'o' and word[i - 1] != 'u')) {
@@ -283,4 +306,12 @@ test "rules_de handles German sch, ch, and Auslautverhaertung" {
     const w5 = try wordToIpa(a, "tragen");
     defer a.free(w5);
     try std.testing.expect(std.mem.endsWith(u8, w5, "ən"));
+
+    const w6 = try wordToIpa(a, "sagt");
+    defer a.free(w6);
+    try std.testing.expectEqualStrings("zakt", w6);
+
+    const w7 = try wordToIpa(a, "mädchen");
+    defer a.free(w7);
+    try std.testing.expect(std.mem.endsWith(u8, w7, "çən"));
 }

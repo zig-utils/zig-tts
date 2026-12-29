@@ -15,49 +15,74 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
     while (i < word.len) {
         const rem = word[i..];
 
-        // Accented UTF-8 French letters
+        // Accented UTF-8 French letters (lowercase and uppercase)
         if (std.mem.startsWith(u8, rem, "é") or std.mem.startsWith(u8, rem, "É")) {
             try out.appendSlice(allocator, "e");
             i += 2;
             continue;
         }
-        if (std.mem.startsWith(u8, rem, "è") or std.mem.startsWith(u8, rem, "ê") or std.mem.startsWith(u8, rem, "ë")) {
+        if (std.mem.startsWith(u8, rem, "è") or std.mem.startsWith(u8, rem, "ê") or std.mem.startsWith(u8, rem, "ë") or
+            std.mem.startsWith(u8, rem, "È") or std.mem.startsWith(u8, rem, "Ê") or std.mem.startsWith(u8, rem, "Ë"))
+        {
             try out.appendSlice(allocator, "ɛ");
             i += 2;
             continue;
         }
-        if (std.mem.startsWith(u8, rem, "à") or std.mem.startsWith(u8, rem, "â")) {
+        if (std.mem.startsWith(u8, rem, "à") or std.mem.startsWith(u8, rem, "â") or
+            std.mem.startsWith(u8, rem, "À") or std.mem.startsWith(u8, rem, "Â"))
+        {
             try out.appendSlice(allocator, "a");
             i += 2;
             continue;
         }
-        if (std.mem.startsWith(u8, rem, "ô")) {
+        if (std.mem.startsWith(u8, rem, "ô") or std.mem.startsWith(u8, rem, "Ô")) {
             try out.appendSlice(allocator, "o");
             i += 2;
             continue;
         }
-        if (std.mem.startsWith(u8, rem, "ù") or std.mem.startsWith(u8, rem, "û")) {
+        if (std.mem.startsWith(u8, rem, "ù") or std.mem.startsWith(u8, rem, "û") or
+            std.mem.startsWith(u8, rem, "Ù") or std.mem.startsWith(u8, rem, "Û"))
+        {
             try out.appendSlice(allocator, "y");
             i += 2;
             continue;
         }
-        if (std.mem.startsWith(u8, rem, "î") or std.mem.startsWith(u8, rem, "ï")) {
+        if (std.mem.startsWith(u8, rem, "î") or std.mem.startsWith(u8, rem, "ï") or
+            std.mem.startsWith(u8, rem, "Î") or std.mem.startsWith(u8, rem, "Ï"))
+        {
             try out.appendSlice(allocator, "i");
             i += 2;
             continue;
         }
-        if (std.mem.startsWith(u8, rem, "ç")) {
+        if (std.mem.startsWith(u8, rem, "ç") or std.mem.startsWith(u8, rem, "Ç")) {
             try out.appendSlice(allocator, "s");
             i += 2;
             continue;
         }
-        if (std.mem.startsWith(u8, rem, "œu")) {
+        if (std.mem.startsWith(u8, rem, "œu") or std.mem.startsWith(u8, rem, "Œu")) {
             try out.appendSlice(allocator, "œ");
             i += 3;
             continue;
         }
-        if (std.mem.startsWith(u8, rem, "œ")) {
+        if (std.mem.startsWith(u8, rem, "œ") or std.mem.startsWith(u8, rem, "Œ")) {
             try out.appendSlice(allocator, "œ");
+            i += 2;
+            continue;
+        }
+
+        // Common French suffixes (`-euse` -> /øz/, `-eur` -> /œʁ/, `ex` + vowel -> /ɛɡz/)
+        if (std.mem.eql(u8, rem, "euse") and i > 0) {
+            try out.appendSlice(allocator, "øz");
+            i += 4;
+            continue;
+        }
+        if (std.mem.eql(u8, rem, "eur") and i > 0) {
+            try out.appendSlice(allocator, "œʁ");
+            i += 3;
+            continue;
+        }
+        if (i == 0 and std.mem.startsWith(u8, rem, "ex") and rem.len >= 3 and (isAsciiVowel(rem[2]) or rem[2] == 'h')) {
+            try out.appendSlice(allocator, "ɛɡz");
             i += 2;
             continue;
         }
@@ -109,6 +134,11 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             }
             if (std.mem.eql(u8, d, "ss")) {
                 try out.appendSlice(allocator, "s");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "cc") and (after == 'e' or after == 'i' or after == 'y')) {
+                try out.appendSlice(allocator, "ks");
                 i += 2;
                 continue;
             }
@@ -172,7 +202,7 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
                 i += 2;
                 continue;
             }
-            if ((std.mem.eql(u8, d, "in") or std.mem.eql(u8, d, "im")) and not_followed_by_vowel_or_nasal) {
+            if ((std.mem.eql(u8, d, "in") or std.mem.eql(u8, d, "im") or std.mem.eql(u8, d, "yn") or std.mem.eql(u8, d, "ym")) and not_followed_by_vowel_or_nasal) {
                 try out.appendSlice(allocator, "ɛ\u{0303}");
                 i += 2;
                 continue;
@@ -265,4 +295,12 @@ test "rules_fr converts French nasals and silent finals" {
     const w5 = try wordToIpa(a, "terre");
     defer a.free(w5);
     try std.testing.expectEqualStrings("tɛʁ", w5);
+
+    const w6 = try wordToIpa(a, "chanteur");
+    defer a.free(w6);
+    try std.testing.expect(std.mem.endsWith(u8, w6, "œʁ"));
+
+    const w7 = try wordToIpa(a, "exemple");
+    defer a.free(w7);
+    try std.testing.expect(std.mem.startsWith(u8, w7, "ɛɡz"));
 }

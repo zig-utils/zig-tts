@@ -136,6 +136,43 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             i += 3;
             continue;
         }
+        // Silent 't' in -stle / -sten (`castle`, `whistle`, `listen`, `fasten`)
+        if (std.mem.eql(u8, rem, "stle") and i > 0) {
+            try out.appendSlice(allocator, "səl");
+            i += 4;
+            continue;
+        }
+        if (std.mem.eql(u8, rem, "sten") and i > 0) {
+            try out.appendSlice(allocator, "sən");
+            i += 4;
+            continue;
+        }
+        // Final -ed past tense voicing (`wanted`/`added` -> /ɪd/, `walked`/`washed` -> /t/, `played` -> /d/)
+        if (std.mem.eql(u8, rem, "ed") and i >= 2) {
+            const prev = word[i - 1];
+            if (prev == 't' or prev == 'd') {
+                try out.appendSlice(allocator, "ɪd");
+            } else if (prev == 'p' or prev == 'k' or prev == 'f' or prev == 's' or prev == 'x' or
+                (i >= 2 and (std.mem.eql(u8, word[i - 2 .. i], "sh") or std.mem.eql(u8, word[i - 2 .. i], "ch"))))
+            {
+                try out.appendSlice(allocator, "t");
+            } else {
+                try out.appendSlice(allocator, "d");
+            }
+            i += 2;
+            continue;
+        }
+        // Final -es after sibilants (`boxes`, `watches`, `ashes`, `passes`, `judges` -> /ɪz/)
+        if (std.mem.eql(u8, rem, "es") and i >= 2) {
+            const prev = word[i - 1];
+            if (prev == 's' or prev == 'x' or prev == 'z' or
+                (i >= 2 and (std.mem.eql(u8, word[i - 2 .. i], "sh") or std.mem.eql(u8, word[i - 2 .. i], "ch"))))
+            {
+                try out.appendSlice(allocator, "ɪz");
+                i += 2;
+                continue;
+            }
+        }
         // Final syllabic -le after stop/fricative (e.g. "noble", "temple", "castle", "fiddle")
         if (rem.len == 3 and rem[1] == 'l' and rem[2] == 'e' and !isVowel(rem[0]) and i > 0) {
             const c0 = rem[0];
@@ -246,6 +283,17 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
                 i += 2;
                 continue;
             }
+            if (std.mem.eql(u8, d, "cc") and i + 2 < word.len and (word[i + 2] == 'e' or word[i + 2] == 'i' or word[i + 2] == 'y')) {
+                try out.appendSlice(allocator, "ks");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "wa") and i + 2 < word.len and word[i + 2] != 'y' and word[i + 2] != 'i' and word[i + 2] != 'k' and word[i + 2] != 'g') {
+                // `water`, `watch`, `warm`, `want`, `wander` -> /wɑː/ (or /wɔː/ before r)
+                try out.appendSlice(allocator, if (word[i + 2] == 'r') "wɔː" else "wɑː");
+                i += 2;
+                continue;
+            }
             if (std.mem.eql(u8, d, "ti") and i > 0 and i + 2 < word.len and (word[i + 2] == 'a' or word[i + 2] == 'e' or word[i + 2] == 'o')) {
                 try out.appendSlice(allocator, "ʃ");
                 i += 2;
@@ -344,7 +392,10 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             'p' => try out.appendSlice(allocator, "p"),
             'q' => try out.appendSlice(allocator, "k"),
             'r' => try out.appendSlice(allocator, "ɹ"),
-            's' => try out.appendSlice(allocator, if (i == word.len - 1 and i > 0 and isVowel(word[i - 1])) "z" else "s"),
+            's' => {
+                const voiced_prev = (i > 0 and (isVowel(word[i - 1]) or word[i - 1] == 'b' or word[i - 1] == 'd' or word[i - 1] == 'g' or word[i - 1] == 'l' or word[i - 1] == 'm' or word[i - 1] == 'n' or word[i - 1] == 'r' or word[i - 1] == 'v'));
+                try out.appendSlice(allocator, if (i == word.len - 1 and voiced_prev) "z" else "s");
+            },
             't' => try out.appendSlice(allocator, "t"),
             'v' => try out.appendSlice(allocator, "v"),
             'w' => try out.appendSlice(allocator, "w"),
@@ -379,4 +430,16 @@ test "rules_en converts common English patterns" {
     const w5 = try wordToIpa(a, "sleigh");
     defer a.free(w5);
     try std.testing.expectEqualStrings("sleɪ", w5);
+
+    const w6 = try wordToIpa(a, "walked");
+    defer a.free(w6);
+    try std.testing.expect(std.mem.endsWith(u8, w6, "kt"));
+
+    const w7 = try wordToIpa(a, "listen");
+    defer a.free(w7);
+    try std.testing.expect(std.mem.endsWith(u8, w7, "sən"));
+
+    const w8 = try wordToIpa(a, "accent");
+    defer a.free(w8);
+    try std.testing.expect(std.mem.indexOf(u8, w8, "ks") != null);
 }
