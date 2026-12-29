@@ -187,6 +187,11 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
                 i += 2;
                 continue;
             }
+            // Collapse geminate consonants (`ll`, `tt`, `rr`, `mm`, `nn`, `pp`, `cc`, `ff`, `bb`, `dd`)
+            if (d[0] == d[1] and !isAsciiVowel(d[0]) and d[0] != 's') {
+                i += 1;
+                continue;
+            }
         }
 
         const c = word[i];
@@ -201,9 +206,11 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
 
         const next_soft_e = (next == 'e' or next == 'i' or next == 'y' or
             (i + 2 < word.len and word[i + 1] == 0xC3 and (word[i + 2] == 0xA9 or word[i + 2] == 0xA8 or word[i + 2] == 0xAA or word[i + 2] == 0xAB or word[i + 2] == 0xAE or word[i + 2] == 0xAF)));
+        // French open 'e' before doubled consonant or coda consonant cluster (`elle`, `ette`, `esse`, `erre`, `lettre`)
+        const open_e = (c == 'e' and i + 2 < word.len and !isAsciiVowel(word[i + 1]) and !isAsciiVowel(word[i + 2]) and word[i + 1] < 0x80 and word[i + 2] < 0x80);
         switch (c) {
             'a' => try out.appendSlice(allocator, "a"),
-            'e' => try out.appendSlice(allocator, "ə"),
+            'e' => try out.appendSlice(allocator, if (open_e) "ɛ" else "ə"),
             'i', 'y' => try out.appendSlice(allocator, "i"),
             'o' => try out.appendSlice(allocator, "ɔ"),
             'u' => try out.appendSlice(allocator, "y"),
@@ -250,4 +257,12 @@ test "rules_fr converts French nasals and silent finals" {
     const w3 = try wordToIpa(a, "nuit");
     defer a.free(w3);
     try std.testing.expectEqualStrings("nɥi", w3);
+
+    const w4 = try wordToIpa(a, "belle");
+    defer a.free(w4);
+    try std.testing.expectEqualStrings("bɛl", w4);
+
+    const w5 = try wordToIpa(a, "terre");
+    defer a.free(w5);
+    try std.testing.expectEqualStrings("tɛʁ", w5);
 }

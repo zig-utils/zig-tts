@@ -61,6 +61,11 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             i += 4;
             continue;
         }
+        if (std.mem.startsWith(u8, rem, "eigh")) {
+            try out.appendSlice(allocator, "eɪ");
+            i += 4;
+            continue;
+        }
         if (std.mem.startsWith(u8, rem, "ough")) {
             try out.appendSlice(allocator, "oʊ");
             i += 4;
@@ -236,6 +241,16 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
                 i += 2;
                 continue;
             }
+            if (std.mem.eql(u8, d, "sc") and i + 2 < word.len and (word[i + 2] == 'e' or word[i + 2] == 'i' or word[i + 2] == 'y')) {
+                try out.appendSlice(allocator, "s");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "ti") and i > 0 and i + 2 < word.len and (word[i + 2] == 'a' or word[i + 2] == 'e' or word[i + 2] == 'o')) {
+                try out.appendSlice(allocator, "ʃ");
+                i += 2;
+                continue;
+            }
             if (std.mem.eql(u8, d, "ey") and i + 2 == word.len) {
                 try out.appendSlice(allocator, "i");
                 i += 2;
@@ -356,4 +371,12 @@ test "rules_en converts common English patterns" {
     const w3 = try wordToIpa(a, "gnome");
     defer a.free(w3);
     try std.testing.expectEqualStrings("noʊm", w3);
+
+    const w4 = try wordToIpa(a, "scene");
+    defer a.free(w4);
+    try std.testing.expectEqualStrings("siːn", w4);
+
+    const w5 = try wordToIpa(a, "sleigh");
+    defer a.free(w5);
+    try std.testing.expectEqualStrings("sleɪ", w5);
 }

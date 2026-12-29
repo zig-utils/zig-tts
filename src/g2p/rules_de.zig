@@ -204,6 +204,16 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             i += 2;
             continue;
         }
+        if (std.mem.eql(u8, rem, "en") and i > 1) {
+            try out.appendSlice(allocator, "ən");
+            i += 2;
+            continue;
+        }
+        if (std.mem.eql(u8, rem, "el") and i > 1) {
+            try out.appendSlice(allocator, "əl");
+            i += 2;
+            continue;
+        }
 
         const c = word[i];
         const is_end = (i + 1 == word.len);
@@ -269,4 +279,8 @@ test "rules_de handles German sch, ch, and Auslautverhaertung" {
     const w4 = try wordToIpa(a, "dank");
     defer a.free(w4);
     try std.testing.expectEqualStrings("daŋk", w4);
+
+    const w5 = try wordToIpa(a, "tragen");
+    defer a.free(w5);
+    try std.testing.expect(std.mem.endsWith(u8, w5, "ən"));
 }
