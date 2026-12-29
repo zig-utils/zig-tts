@@ -163,6 +163,45 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
             }
         }
 
+        // Semver version prefix (`v1.2.3`, `v2.0` -> `version one point two point three`)
+        if ((input[i] == 'v' or input[i] == 'V') and (i == 0 or !std.ascii.isAlphanumeric(input[i - 1])) and
+            i + 3 < input.len and std.ascii.isDigit(input[i + 1]))
+        {
+            var j = i + 1;
+            var dot_count: usize = 0;
+            while (j < input.len and (std.ascii.isDigit(input[j]) or (input[j] == '.' and j + 1 < input.len and std.ascii.isDigit(input[j + 1])))) : (j += 1) {
+                if (input[j] == '.') dot_count += 1;
+            }
+            if (dot_count >= 1 and (j == input.len or !std.ascii.isAlphanumeric(input[j]))) {
+                if (out.items.len > 0 and !std.ascii.isWhitespace(out.items[out.items.len - 1])) try out.append(allocator, ' ');
+                try out.appendSlice(allocator, switch (locale) {
+                    .en => "version ",
+                    .de => "Version ",
+                    .fr => "version ",
+                });
+                const point_w = switch (locale) {
+                    .en => " point ",
+                    .de => " Punkt ",
+                    .fr => " point ",
+                };
+                var p = i + 1;
+                var first_part = true;
+                while (p < j) {
+                    var q = p;
+                    var part_num: u64 = 0;
+                    while (q < j and std.ascii.isDigit(input[q])) : (q += 1) {
+                        if (q - p < 9) part_num = part_num * 10 + (input[q] - '0');
+                    }
+                    if (!first_part) try out.appendSlice(allocator, point_w);
+                    try appendNumber(&out, allocator, part_num, locale);
+                    first_part = false;
+                    p = if (q < j and input[q] == '.') q + 1 else q;
+                }
+                i = j;
+                continue;
+            }
+        }
+
         // Numbers, thousands separators (`1,250`), times (`14:30`), decimals (`3.14`), ordinals (`21st`), & percentages
         if (std.ascii.isDigit(input[i])) {
             var j = i;
@@ -226,6 +265,30 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
                         }
                         i = k;
                         continue;
+                    }
+                }
+                // Number range (`10-20` or `10–20` -> `ten to twenty` / `zehn bis zwanzig` / `dix à vingt`)
+                if (!had_comma and j + 1 < input.len) {
+                    const dash_len: usize = if (input[j] == '-') 1 else if (std.mem.startsWith(u8, input[j..], "\xe2\x80\x93")) 3 else 0;
+                    if (dash_len > 0 and j + dash_len < input.len and std.ascii.isDigit(input[j + dash_len])) {
+                        var k = j + dash_len;
+                        var rhs: u64 = 0;
+                        var rhs_digits: usize = 0;
+                        while (k < input.len and std.ascii.isDigit(input[k])) : (k += 1) {
+                            if (rhs_digits < 12) rhs = rhs * 10 + (input[k] - '0');
+                            rhs_digits += 1;
+                        }
+                        if (rhs_digits > 0 and rhs_digits <= 12 and (k == input.len or input[k] != '-')) {
+                            try appendNumber(&out, allocator, whole, locale);
+                            try out.appendSlice(allocator, switch (locale) {
+                                .en => " to ",
+                                .de => " bis ",
+                                .fr => " à ",
+                            });
+                            try appendNumber(&out, allocator, rhs, locale);
+                            i = k;
+                            continue;
+                        }
                     }
                 }
                 // Common fractions (`1/2`, `1/3`, `2/3`, `1/4`, `3/4`)
@@ -756,6 +819,12 @@ test "normalizeText expands numbers, ordinals, currency, times, decimals, and Ro
     try std.testing.expect(std.mem.indexOf(u8, ext, "nine oh five A M") != null);
     try std.testing.expect(std.mem.indexOf(u8, ext, "sixty kilometers per hour") != null);
     try std.testing.expect(std.mem.indexOf(u8, ext, "three times") != null);
+
+    // Semver and number ranges
+    const vr = try normalizeText(a, "Release v0.17.1 supports 3-15 seconds!", .en);
+    defer a.free(vr);
+    try std.testing.expect(std.mem.indexOf(u8, vr, "version zero point seventeen point one") != null);
+    try std.testing.expect(std.mem.indexOf(u8, vr, "three to fifteen") != null);
 }
 
 fn appendIsoDate(out: *std.ArrayList(u8), allocator: std.mem.Allocator, year: u64, month: u64, day: u64, locale: Locale) !void {

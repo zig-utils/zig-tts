@@ -465,11 +465,34 @@ fn tryGermanCompound(allocator: std.mem.Allocator, lower: []const u8, opts: Fron
     return null;
 }
 
+fn isSpelledAcronym(raw_word: []const u8) bool {
+    if (raw_word.len < 2 or raw_word.len > 5) return false;
+    var has_vowel = false;
+    for (raw_word) |c| {
+        if (!std.ascii.isUpper(c)) return false;
+        if (c == 'A' or c == 'E' or c == 'I' or c == 'O' or c == 'U' or c == 'Y') has_vowel = true;
+    }
+    if (!has_vowel) return true; // Pure-consonant ALL-CAPS (`TTS`, `CLI`, `SDK`, `NPC`, `RTS`, `HTTP`, `PCM`, `SRT`, `VTT`, `FFT`)
+    const known = [_][]const u8{
+        "API", "AI",   "UI",   "UX",  "IO",  "OS",   "IP",  "ID",
+        "URL", "URI",  "USB",  "CPU", "GPU", "SSD",  "EBU", "IPA",
+        "USA", "UK",   "EU",   "FAQ", "EOF", "UUID", "SSML",
+    };
+    for (known) |k| {
+        if (std.mem.eql(u8, raw_word, k)) return true;
+    }
+    return false;
+}
+
 fn wordToIpa(allocator: std.mem.Allocator, raw_word: []const u8, opts: FrontendOptions) ![]u8 {
     const lower = try lexicon_mod.asciiLowerAlloc(allocator, raw_word);
     defer allocator.free(lower);
 
     if (lookupLexicons(lower, opts)) |hit| return allocator.dupe(u8, hit);
+
+    if (isSpelledAcronym(raw_word)) {
+        return spellOutToIpa(allocator, raw_word, opts.locale);
+    }
 
     // If hyphenated (e.g. "wood-chop"), phonemize parts separately
     if (std.mem.indexOfScalar(u8, lower, '-')) |_| {
@@ -537,4 +560,11 @@ test "frontend phonemizes Settlers III lore, English morphology, and German comp
     var morph = try phonemize(a, "armies rebuild", .{ .locale = .en });
     defer morph.deinit(a);
     try std.testing.expect(std.mem.indexOf(u8, morph.full_ipa, "ɹiːbɪld") != null);
+
+    // ALL-CAPS acronyms (`API`, `TTS`, `CPU`) spell out cleanly without breaking normal ALL-CAPS words (`ROME`)
+    var acro = try phonemize(a, "TTS API for ROME!", .{ .locale = .en });
+    defer acro.deinit(a);
+    try std.testing.expect(std.mem.indexOf(u8, acro.full_ipa, "tiː tiː ɛs") != null);
+    try std.testing.expect(std.mem.indexOf(u8, acro.full_ipa, "eɪ piː aɪ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, acro.full_ipa, "ɹoʊm") != null);
 }
