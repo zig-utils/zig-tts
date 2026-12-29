@@ -7,6 +7,7 @@ const engine_mod = @import("../engine/Engine.zig");
 const voice_mod = @import("../voice/Voice.zig");
 const pack = @import("../voice/pack.zig");
 const vocab = @import("../g2p/vocab.zig");
+const markup = @import("../g2p/markup.zig");
 const master = @import("../fx/master.zig");
 
 pub const BatchEntry = struct {
@@ -23,6 +24,7 @@ pub const BatchManifest = struct {
     out_dir: []u8,
     manifest_out: []u8,
     emit_vtt: bool = false,
+    emit_srt: bool = false,
     entries: []BatchEntry,
 
     pub fn deinit(self: *BatchManifest, a: std.mem.Allocator) void {
@@ -59,6 +61,7 @@ pub fn parseManifest(allocator: std.mem.Allocator, json_bytes: []const u8) !Batc
     const manifest_out = try allocator.dupe(u8, if (obj.get("manifest_out")) |v| (if (v == .string) v.string else "voices_out/manifest.json") else "voices_out/manifest.json");
     errdefer allocator.free(manifest_out);
     const emit_vtt = if (obj.get("vtt")) |v| (v == .bool and v.bool) else false;
+    const emit_srt = if (obj.get("srt")) |v| (v == .bool and v.bool) else false;
 
     var fmts: std.ArrayList(master.OutputFormat) = .empty;
     errdefer fmts.deinit(allocator);
@@ -98,12 +101,19 @@ pub fn parseManifest(allocator: std.mem.Allocator, json_bytes: []const u8) !Batc
         if (id_v != .string or voice_v != .string or text_v != .string) continue;
         const loc: ?vocab.Locale = if (eo.get("locale")) |lv| (if (lv == .string) vocab.Locale.parse(lv.string) else null) else null;
         const style: ?[]u8 = if (eo.get("style")) |sv| (if (sv == .string) try allocator.dupe(u8, sv.string) else null) else null;
+        errdefer if (style) |s| allocator.free(s);
+        const id_copy = try allocator.dupe(u8, id_v.string);
+        errdefer allocator.free(id_copy);
+        const voice_copy = try allocator.dupe(u8, voice_v.string);
+        errdefer allocator.free(voice_copy);
+        const text_copy = try allocator.dupe(u8, text_v.string);
+        errdefer allocator.free(text_copy);
         try entries.append(allocator, .{
-            .id = try allocator.dupe(u8, id_v.string),
-            .voice = try allocator.dupe(u8, voice_v.string),
+            .id = id_copy,
+            .voice = voice_copy,
             .locale = loc,
             .style = style,
-            .text = try allocator.dupe(u8, text_v.string),
+            .text = text_copy,
         });
     }
 
@@ -113,6 +123,7 @@ pub fn parseManifest(allocator: std.mem.Allocator, json_bytes: []const u8) !Batc
         .out_dir = out_dir,
         .manifest_out = manifest_out,
         .emit_vtt = emit_vtt,
+        .emit_srt = emit_srt,
         .entries = try entries.toOwnedSlice(allocator),
     };
 }
@@ -141,11 +152,42 @@ pub fn entryCacheHex(entry: BatchEntry, voice_json: []const u8, sample_rate: u32
 }
 
 fn sanitizeFileId(allocator: std.mem.Allocator, id: []const u8) ![]u8 {
-    const out = try allocator.alloc(u8, id.len);
+    var out = try allocator.alloc(u8, @max(id.len, 1));
+    if (id.len == 0) {
+        out[0] = '_';
+        return out;
+    }
     for (id, 0..) |c, i| {
-        out[i] = if (std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.') c else '_';
+        const safe = (std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.');
+        out[i] = if (safe) c else '_';
+    }
+    // Prevent path traversal segments (`..`) or leading/trailing dots
+    if (out[0] == '.') out[0] = '_';
+    if (out[out.len - 1] == '.') out[out.len - 1] = '_';
+    var i: usize = 1;
+    while (i < out.len) : (i += 1) {
+        if (out[i] == '.' and out[i - 1] == '.') out[i] = '_';
     }
     return out;
+}
+
+/// Choose a unique file suffix for `fmt` inside `all_formats` so formats sharing an extension
+/// (e.g. `wav_s16` + `wav_adpcm` or `wav_f32`) never clobber each other on disk.
+pub fn formatFileSuffix(fmt: master.OutputFormat, all_formats: []const master.OutputFormat) []const u8 {
+    var ext_count: usize = 0;
+    const ext = fmt.extension();
+    for (all_formats) |other| {
+        if (std.mem.eql(u8, other.extension(), ext)) ext_count += 1;
+    }
+    if (ext_count <= 1) return ext;
+    return switch (fmt) {
+        .wav_s16 => "wav",
+        .wav_f32 => "f32.wav",
+        .wav_adpcm => "adpcm.wav",
+        .flac => "flac",
+        .pcm_s16 => "pcm",
+        .pcm_f32 => "f32.pcm",
+    };
 }
 
 /// Compute a 16-bin normalized RMS lip-sync envelope (`0..100`) across a PCM clip so game
@@ -171,21 +213,60 @@ pub fn computeLipSyncEnvelope(pcm: []const f32) [16]u8 {
     return env;
 }
 
-/// Format a minimal WebVTT subtitle file (`00:00:00.000 --> HH:MM:SS.mmm`) for a voice cue.
+/// Format a minimal WebVTT subtitle file (`00:00:00.000 --> HH:MM:SS.mmm`) for a voice cue,
+/// stripping inline SSML and Misaki IPA markup so captions stay human-readable.
 fn writeWebVttFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8, dur_ms: u32, text: []const u8) !usize {
+    const clean = try markup.stripMarkup(allocator, text);
+    defer allocator.free(clean);
     const total_s = dur_ms / 1000;
     const ms = dur_ms % 1000;
     const hh = total_s / 3600;
     const mm = (total_s % 3600) / 60;
     const ss = total_s % 60;
     const content = try std.fmt.allocPrint(allocator, "WEBVTT\n\n00:00:00.000 --> {d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}\n{s}\n", .{
-        hh, mm, ss, ms, text,
+        hh, mm, ss, ms, clean,
     });
     defer allocator.free(content);
     const f = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = true });
     defer f.close(io);
     try f.writeStreamingAll(io, content);
     return content.len;
+}
+
+/// Format a SubRip (`.srt`) subtitle file (`00:00:00,000 --> HH:MM:SS,mmm`) for a voice cue.
+fn writeSrtFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8, dur_ms: u32, text: []const u8) !usize {
+    const clean = try markup.stripMarkup(allocator, text);
+    defer allocator.free(clean);
+    const total_s = dur_ms / 1000;
+    const ms = dur_ms % 1000;
+    const hh = total_s / 3600;
+    const mm = (total_s % 3600) / 60;
+    const ss = total_s % 60;
+    const content = try std.fmt.allocPrint(allocator, "1\n00:00:00,000 --> {d:0>2}:{d:0>2}:{d:0>2},{d:0>3}\n{s}\n\n", .{
+        hh, mm, ss, ms, clean,
+    });
+    defer allocator.free(content);
+    const f = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = true });
+    defer f.close(io);
+    try f.writeStreamingAll(io, content);
+    return content.len;
+}
+
+fn appendJsonStr(out: *std.ArrayList(u8), allocator: std.mem.Allocator, s: []const u8) !void {
+    try out.append(allocator, '"');
+    for (s) |c| switch (c) {
+        '"' => try out.appendSlice(allocator, "\\\""),
+        '\\' => try out.appendSlice(allocator, "\\\\"),
+        '\n' => try out.appendSlice(allocator, "\\n"),
+        '\r' => try out.appendSlice(allocator, "\\r"),
+        '\t' => try out.appendSlice(allocator, "\\t"),
+        0x00...0x08, 0x0b, 0x0c, 0x0e...0x1f => {
+            var esc: [6]u8 = undefined;
+            try out.appendSlice(allocator, std.fmt.bufPrint(&esc, "\\u{x:0>4}", .{c}) catch unreachable);
+        },
+        else => try out.append(allocator, c),
+    };
+    try out.append(allocator, '"');
 }
 
 const CachedEntry = struct {
@@ -377,7 +458,7 @@ pub fn runBatchParallel(
                 if (std.mem.eql(u8, ce.sha256, short_hash)) {
                     var all_present = true;
                     for (self.manifest.formats) |fmt| {
-                        const rel_name = try std.fmt.allocPrint(a, "{s}.{s}", .{ safe_id, fmt.extension() });
+                        const rel_name = try std.fmt.allocPrint(a, "{s}.{s}", .{ safe_id, formatFileSuffix(fmt, self.manifest.formats) });
                         defer a.free(rel_name);
                         const full_path = try std.fs.path.join(a, &.{ self.manifest.out_dir, rel_name });
                         defer a.free(full_path);
@@ -392,6 +473,13 @@ pub fn runBatchParallel(
                         const vtt_path = try std.fs.path.join(a, &.{ self.manifest.out_dir, vtt_rel });
                         defer a.free(vtt_path);
                         if (!fileExistsNonEmpty(self.io, vtt_path)) all_present = false;
+                    }
+                    if (all_present and self.manifest.emit_srt) {
+                        const srt_rel = try std.fmt.allocPrint(a, "{s}.srt", .{safe_id});
+                        defer a.free(srt_rel);
+                        const srt_path = try std.fs.path.join(a, &.{ self.manifest.out_dir, srt_rel });
+                        defer a.free(srt_path);
+                        if (!fileExistsNonEmpty(self.io, srt_path)) all_present = false;
                     }
                     if (all_present) {
                         self.results[idx].cached = true;
@@ -421,7 +509,7 @@ pub fn runBatchParallel(
             for (self.manifest.formats) |fmt| {
                 const encoded = try res.encode(a, fmt);
                 defer a.free(encoded);
-                const rel_name = try std.fmt.allocPrint(a, "{s}.{s}", .{ safe_id, fmt.extension() });
+                const rel_name = try std.fmt.allocPrint(a, "{s}.{s}", .{ safe_id, formatFileSuffix(fmt, self.manifest.formats) });
                 defer a.free(rel_name);
                 const full_path = try std.fs.path.join(a, &.{ self.manifest.out_dir, rel_name });
                 defer a.free(full_path);
@@ -437,6 +525,13 @@ pub fn runBatchParallel(
                 const vtt_path = try std.fs.path.join(a, &.{ self.manifest.out_dir, vtt_rel });
                 defer a.free(vtt_path);
                 written += try writeWebVttFile(a, self.io, vtt_path, dur_ms, entry.text);
+            }
+            if (self.manifest.emit_srt) {
+                const srt_rel = try std.fmt.allocPrint(a, "{s}.srt", .{safe_id});
+                defer a.free(srt_rel);
+                const srt_path = try std.fs.path.join(a, &.{ self.manifest.out_dir, srt_rel });
+                defer a.free(srt_path);
+                written += try writeSrtFile(a, self.io, srt_path, dur_ms, entry.text);
             }
             self.results[idx].bytes_written = written;
         }
@@ -471,7 +566,7 @@ pub fn runBatchParallel(
     defer out_json.deinit(allocator);
     try out_json.appendSlice(allocator, "{\n  \"schema\": \"zig-tts/cue-manifest/v1\",\n  \"cues\": {\n");
 
-    var line_buf: [512]u8 = undefined;
+    var num_buf: [128]u8 = undefined;
     for (manifest.entries, 0..) |entry, idx| {
         const r = results[idx];
         if (r.err) |e| return e;
@@ -480,9 +575,11 @@ pub fn runBatchParallel(
         summary.bytes_written += r.bytes_written;
 
         if (idx > 0) try out_json.appendSlice(allocator, ",\n");
-        try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "    \"{s}\": {{\"voice\":\"{s}\",\"locale\":\"{s}\",\"durationMs\":{d},\"lufs\":{d:.1},\"sha256\":\"{s}\",\"lipSync\":[", .{
-            entry.id,
-            entry.voice,
+        try out_json.appendSlice(allocator, "    ");
+        try appendJsonStr(&out_json, allocator, entry.id);
+        try out_json.appendSlice(allocator, ": {\"voice\":");
+        try appendJsonStr(&out_json, allocator, entry.voice);
+        try out_json.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, ",\"locale\":\"{s}\",\"durationMs\":{d},\"lufs\":{d:.1},\"sha256\":\"{s}\",\"lipSync\":[", .{
             r.locale_code,
             r.duration_ms,
             r.lufs,
@@ -490,19 +587,28 @@ pub fn runBatchParallel(
         }));
         for (r.lip_sync, 0..) |lv, bi| {
             if (bi > 0) try out_json.append(allocator, ',');
-            try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "{d}", .{lv}));
+            try out_json.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, "{d}", .{lv}));
         }
         try out_json.appendSlice(allocator, "],\"files\":{");
         for (manifest.formats, 0..) |fmt, fi| {
-            const rel_name = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ r.safe_id, fmt.extension() });
+            const rel_name = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ r.safe_id, formatFileSuffix(fmt, manifest.formats) });
             defer allocator.free(rel_name);
             if (fi > 0) try out_json.append(allocator, ',');
-            try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "\"{s}\":\"{s}\"", .{ @tagName(fmt), rel_name }));
+            try appendJsonStr(&out_json, allocator, @tagName(fmt));
+            try out_json.append(allocator, ':');
+            try appendJsonStr(&out_json, allocator, rel_name);
         }
         if (manifest.emit_vtt) {
             const vtt_rel = try std.fmt.allocPrint(allocator, "{s}.vtt", .{r.safe_id});
             defer allocator.free(vtt_rel);
-            try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, ",\"vtt\":\"{s}\"", .{vtt_rel}));
+            try out_json.appendSlice(allocator, ",\"vtt\":");
+            try appendJsonStr(&out_json, allocator, vtt_rel);
+        }
+        if (manifest.emit_srt) {
+            const srt_rel = try std.fmt.allocPrint(allocator, "{s}.srt", .{r.safe_id});
+            defer allocator.free(srt_rel);
+            try out_json.appendSlice(allocator, ",\"srt\":");
+            try appendJsonStr(&out_json, allocator, srt_rel);
         }
         try out_json.appendSlice(allocator, "}}");
     }
@@ -527,4 +633,15 @@ test "parseManifest and cache key derivation are deterministic" {
     const h1 = entryCacheHex(m.entries[0], "{}", 24000);
     const h2 = entryCacheHex(m.entries[0], "{}", 24000);
     try std.testing.expectEqualStrings(&h1, &h2);
+
+    // Format suffix disambiguation prevents wav_s16 & wav_adpcm clobbering each other
+    const dual = [_]master.OutputFormat{ .wav_s16, .wav_adpcm, .wav_f32 };
+    try std.testing.expectEqualStrings("wav", formatFileSuffix(.wav_s16, &dual));
+    try std.testing.expectEqualStrings("adpcm.wav", formatFileSuffix(.wav_adpcm, &dual));
+    try std.testing.expectEqualStrings("f32.wav", formatFileSuffix(.wav_f32, &dual));
+
+    const safe = try sanitizeFileId(a, "../evil..cue");
+    defer a.free(safe);
+    try std.testing.expect(std.mem.indexOf(u8, safe, "..") == null);
+    try std.testing.expect(safe[0] != '.');
 }
