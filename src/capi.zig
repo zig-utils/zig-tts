@@ -353,6 +353,75 @@ export fn ztts_render_dialogue_v1(
     return .ok;
 }
 
+export fn ztts_render_dialogue_srt_v1(
+    engine: ?*EngineHandle,
+    script_json: ?[*]const u8,
+    json_len: usize,
+    out_wav: ?*?[*]u8,
+    out_wav_len: ?*usize,
+    out_srt: ?*?[*]u8,
+    out_srt_len: ?*usize,
+) Status {
+    const eh = engine orelse return .invalid_argument;
+    const jp = script_json orelse return .invalid_argument;
+    const ow = out_wav orelse return .invalid_argument;
+    const owl = out_wav_len orelse return .invalid_argument;
+    ow.* = null;
+    owl.* = 0;
+    if (out_srt) |os| os.* = null;
+    if (out_srt_len) |osl| osl.* = 0;
+    if (json_len == 0) return .invalid_argument;
+
+    var script = tts.batch.Dialogue.parseScriptJson(cAlloc(), jp[0..json_len]) catch |err| {
+        setLastError(@errorName(err));
+        return .invalid_argument;
+    };
+    defer script.deinit(cAlloc());
+
+    var res = tts.batch.Dialogue.renderDialogue(cAlloc(), &eh.engine, &script, .auto) catch |err| {
+        setLastError(@errorName(err));
+        return switch (err) {
+            error.OutOfMemory => .out_of_memory,
+            else => .synthesis_failed,
+        };
+    };
+    defer res.deinit(cAlloc());
+
+    const wav = res.encodeWav(cAlloc()) catch |err| {
+        setLastError(@errorName(err));
+        return .synthesis_failed;
+    };
+    errdefer cAlloc().free(wav);
+
+    if (out_srt != null and out_srt_len != null) {
+        const srt = res.renderSrt(cAlloc()) catch |err| {
+            setLastError(@errorName(err));
+            return .synthesis_failed;
+        };
+        out_srt.?.* = srt.ptr;
+        out_srt_len.?.* = srt.len;
+    }
+
+    ow.* = wav.ptr;
+    owl.* = wav.len;
+    return .ok;
+}
+
+export fn ztts_voice_to_json_v1(voice: ?*const VoiceHandle, out_json: ?*?[*]u8, out_len: ?*usize) Status {
+    const vh = voice orelse return .invalid_argument;
+    const oj = out_json orelse return .invalid_argument;
+    const ol = out_len orelse return .invalid_argument;
+    oj.* = null;
+    ol.* = 0;
+    const data = tts.voice.pack.writeVoiceJson(cAlloc(), &vh.voice) catch |err| {
+        setLastError(@errorName(err));
+        return .out_of_memory;
+    };
+    oj.* = data.ptr;
+    ol.* = data.len;
+    return .ok;
+}
+
 export fn ztts_voice_pack_v1(voice: ?*const VoiceHandle, out_bytes: ?*?[*]u8, out_len: ?*usize) Status {
     const vh = voice orelse return .invalid_argument;
     const ob = out_bytes orelse return .invalid_argument;
@@ -452,6 +521,16 @@ export fn ztts_audio_ipa_v1(audio: ?*const AudioHandle) [*:0]const u8 {
 export fn ztts_audio_lufs_v1(audio: ?*const AudioHandle) f32 {
     const ah = audio orelse return -70.0;
     return ah.result.lufs;
+}
+
+export fn ztts_audio_true_peak_db_v1(audio: ?*const AudioHandle) f32 {
+    const ah = audio orelse return -100.0;
+    return ah.result.true_peak_db;
+}
+
+export fn ztts_audio_rtf_v1(audio: ?*const AudioHandle) f64 {
+    const ah = audio orelse return 0.0;
+    return ah.result.rtf;
 }
 
 export fn ztts_audio_encode_v1(audio: ?*const AudioHandle, format: u32, out_bytes: ?*?[*]u8, out_len: ?*usize) Status {
@@ -580,4 +659,12 @@ test "C ABI lifecycle: create engine, load Settlers III Jupiter, blend, pack, sy
     try std.testing.expectEqual(Status.ok, ztts_audio_encode_v1(aud, 0, &wav_ptr, &wav_len));
     defer ztts_bytes_free_v1(wav_ptr, wav_len);
     try std.testing.expect(wav_len > 44);
+    try std.testing.expect(ztts_audio_true_peak_db_v1(aud) <= -0.95);
+    try std.testing.expect(ztts_audio_rtf_v1(aud) >= 0.0);
+
+    var json_ptr: ?[*]u8 = null;
+    var json_len: usize = 0;
+    try std.testing.expectEqual(Status.ok, ztts_voice_to_json_v1(jupiter, &json_ptr, &json_len));
+    defer ztts_bytes_free_v1(json_ptr, json_len);
+    try std.testing.expect(json_len > 32);
 }

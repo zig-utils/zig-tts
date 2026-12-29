@@ -137,6 +137,15 @@ ztts_status_t ztts_render_dialogue_v1(
     size_t *out_wav_len,
     uint8_t **out_vtt,
     size_t *out_vtt_len);
+ztts_status_t ztts_render_dialogue_srt_v1(
+    ztts_engine_t *engine,
+    const char *script_json,
+    size_t json_len,
+    uint8_t **out_wav,
+    size_t *out_wav_len,
+    uint8_t **out_srt,
+    size_t *out_srt_len);
+ztts_status_t ztts_voice_to_json_v1(const ztts_voice_t *voice, uint8_t **out_json, size_t *out_len);
 ztts_status_t ztts_voice_pack_v1(const ztts_voice_t *voice, uint8_t **out_bytes, size_t *out_len);
 void ztts_voice_destroy_v1(ztts_voice_t *voice);
 
@@ -169,6 +178,8 @@ const float *ztts_audio_samples_v1(const ztts_audio_t *audio, size_t *out_len);
 uint32_t ztts_audio_sample_rate_v1(const ztts_audio_t *audio);
 const char *ztts_audio_ipa_v1(const ztts_audio_t *audio);
 float ztts_audio_lufs_v1(const ztts_audio_t *audio);
+float ztts_audio_true_peak_db_v1(const ztts_audio_t *audio);
+double ztts_audio_rtf_v1(const ztts_audio_t *audio);
 ztts_status_t ztts_audio_encode_v1(
     const ztts_audio_t *audio,
     ztts_audio_format_t format,

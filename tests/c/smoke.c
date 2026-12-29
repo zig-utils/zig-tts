@@ -50,6 +50,23 @@ int main(void) {
   ztts_bytes_free_v1(dlg_wav, dlg_wav_len);
   ztts_bytes_free_v1(dlg_vtt, dlg_vtt_len);
 
+  uint8_t *dlg_srt_wav = NULL;
+  size_t dlg_srt_wav_len = 0;
+  uint8_t *dlg_srt = NULL;
+  size_t dlg_srt_len = 0;
+  if (ztts_render_dialogue_srt_v1(eng, dlg_json, strlen(dlg_json), &dlg_srt_wav, &dlg_srt_wav_len, &dlg_srt, &dlg_srt_len) != ZTTS_OK) return 13;
+  if (!dlg_srt || dlg_srt_len < 16 || memcmp(dlg_srt, "1\n00:00:", 8) != 0) return 14;
+  ztts_bytes_free_v1(dlg_srt_wav, dlg_srt_wav_len);
+  ztts_bytes_free_v1(dlg_srt, dlg_srt_len);
+
+  if (ztts_audio_true_peak_db_v1(audio) > -0.5f) return 15;
+  if (ztts_audio_rtf_v1(audio) < 0.0) return 16;
+
+  uint8_t *vjson = NULL;
+  size_t vjson_len = 0;
+  if (ztts_voice_to_json_v1(jupiter, &vjson, &vjson_len) != ZTTS_OK || !vjson || vjson_len < 32) return 17;
+  ztts_bytes_free_v1(vjson, vjson_len);
+
   ztts_audio_destroy_v1(audio);
   ztts_voice_destroy_v1(jupiter);
   ztts_engine_destroy_v1(eng);

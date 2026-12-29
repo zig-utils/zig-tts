@@ -81,19 +81,30 @@ describe('zig-tts Bun FFI', () => {
     expect(ipaDe.length).toBeGreaterThan(4)
     expect(ipaFr.length).toBeGreaterThan(4)
 
-    // Stereo multi-speaker dialogue + synchronized WebVTT
-    const { wav, vtt } = engine.renderDialogue({
+    // Stereo multi-speaker dialogue + synchronized WebVTT & SRT
+    const script = {
       sample_rate: 24000,
       stereo: true,
       turns: [
         { voice: 'settlers.jupiter', speaker: 'Jupiter', text: 'Rome endures!', pan: -0.45, pause_after_ms: 150 },
         { voice: 'settlers.horus', speaker: 'Horus', text: 'By the golden sun!', pan: 0.45, pause_after_ms: 0 },
       ],
-    })
+    }
+    const { wav, vtt } = engine.renderDialogue(script)
     expect(new TextDecoder().decode(wav.slice(0, 4))).toBe('RIFF')
     expect(vtt).toContain('WEBVTT')
     expect(vtt).toContain('<v Jupiter>')
     expect(vtt).toContain('<v Horus>')
+
+    const { srt } = engine.renderDialogueSrt(script)
+    expect(srt).toContain('1\n00:00:00,000 -->')
+    expect(srt).toContain('Jupiter: Rome endures!')
+
+    // Voice JSON export + audio telemetry (truePeakDb, rtf)
+    const recipeJson = JSON.parse(onyx.toJson()) as { id: string }
+    expect(recipeJson.id).toBe('commander')
+    expect(refAudio.truePeakDb).toBeLessThanOrEqual(-0.9)
+    expect(refAudio.rtf).toBeGreaterThanOrEqual(0)
     void alloy
     void shimmer
   })

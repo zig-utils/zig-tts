@@ -56,6 +56,8 @@ const symbols = {
   ztts_voice_clone_bytes_v1: { args: [FFIType.ptr, FFIType.cstring, FFIType.ptr, FFIType.u64, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
   ztts_phonemize_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.cstring, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_render_dialogue_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+  ztts_render_dialogue_srt_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+  ztts_voice_to_json_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_pack_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_destroy_v1: { args: [FFIType.ptr], returns: FFIType.void },
   ztts_synthesize_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
@@ -64,6 +66,8 @@ const symbols = {
   ztts_audio_sample_rate_v1: { args: [FFIType.ptr], returns: FFIType.u32 },
   ztts_audio_ipa_v1: { args: [FFIType.ptr], returns: FFIType.ptr },
   ztts_audio_lufs_v1: { args: [FFIType.ptr], returns: FFIType.f32 },
+  ztts_audio_true_peak_db_v1: { args: [FFIType.ptr], returns: FFIType.f32 },
+  ztts_audio_rtf_v1: { args: [FFIType.ptr], returns: FFIType.f64 },
   ztts_audio_encode_v1: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_bytes_free_v1: { args: [FFIType.ptr, FFIType.u64], returns: FFIType.void },
   ztts_audio_destroy_v1: { args: [FFIType.ptr], returns: FFIType.void },
@@ -152,9 +156,19 @@ export interface DialogueScript {
   turns: DialogueTurn[]
 }
 
+export interface EngineCreateOptions {
+  threads?: number
+  allowFallback?: boolean
+}
+
 export interface DialogueOutput {
   wav: Uint8Array
   vtt: string
+}
+
+export interface DialogueSrtOutput {
+  wav: Uint8Array
+  srt: string
 }
 
 export class TtsError extends Error {
@@ -232,6 +246,15 @@ export class Voice {
     lib.symbols.ztts_bytes_free_v1(p, len)
     return copy
   }
+  toJson(): string {
+    const rc = lib.symbols.ztts_voice_to_json_v1(this.#handle, ptr(outPtr), ptr(outLen))
+    if (rc !== 0) throw new TtsError(rc, lastError())
+    const p = Number(outPtr[0]!)
+    const len = Number(outLen[0]!)
+    const str = len > 0 ? new TextDecoder().decode(new Uint8Array(toArrayBuffer(p, 0, len))) : ''
+    lib.symbols.ztts_bytes_free_v1(p, len)
+    return str
+  }
   dispose(): void {
     if (this.#handle) {
       lib.symbols.ztts_voice_destroy_v1(this.#handle)
@@ -253,6 +276,12 @@ export class SynthesizedAudio {
   }
   get lufs(): number {
     return lib.symbols.ztts_audio_lufs_v1(this.#handle)
+  }
+  get truePeakDb(): number {
+    return lib.symbols.ztts_audio_true_peak_db_v1(this.#handle)
+  }
+  get rtf(): number {
+    return lib.symbols.ztts_audio_rtf_v1(this.#handle)
   }
   get ipa(): string {
     const p = lib.symbols.ztts_audio_ipa_v1(this.#handle)
@@ -294,8 +323,16 @@ export class TtsEngine {
   private constructor(handle: number | bigint) {
     this.#handle = handle
   }
-  static create(): TtsEngine {
-    const rc = lib.symbols.ztts_engine_create_v1(null, ptr(outPtr))
+  static create(opts?: EngineCreateOptions): TtsEngine {
+    let optBuf: ArrayBuffer | null = null
+    if (opts) {
+      optBuf = new ArrayBuffer(12)
+      const dv = new DataView(optBuf)
+      dv.setUint32(0, 12, true)
+      dv.setUint32(4, opts.threads ?? 2, true)
+      dv.setUint8(8, opts.allowFallback === false ? 0 : 1)
+    }
+    const rc = lib.symbols.ztts_engine_create_v1(optBuf ? ptr(optBuf) : null, ptr(outPtr))
     if (rc !== 0) throw new TtsError(rc, lastError())
     return new TtsEngine(outPtr[0]!)
   }
@@ -398,6 +435,28 @@ export class TtsEngine {
     lib.symbols.ztts_bytes_free_v1(wavPtr, wavLen)
     if (vttPtr && vttLen > 0) lib.symbols.ztts_bytes_free_v1(vttPtr, vttLen)
     return { wav, vtt }
+  }
+  renderDialogueSrt(script: DialogueScript): DialogueSrtOutput {
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(script))
+    const rc = lib.symbols.ztts_render_dialogue_srt_v1(
+      this.#handle,
+      ptr(jsonBytes),
+      jsonBytes.length,
+      ptr(outPtr),
+      ptr(outLen),
+      ptr(outPtr2),
+      ptr(outLen2),
+    )
+    if (rc !== 0) throw new TtsError(rc, lastError())
+    const wavPtr = Number(outPtr[0]!)
+    const wavLen = Number(outLen[0]!)
+    const srtPtr = Number(outPtr2[0]!)
+    const srtLen = Number(outLen2[0]!)
+    const wav = new Uint8Array(toArrayBuffer(wavPtr, 0, wavLen)).slice()
+    const srt = srtLen > 0 ? new TextDecoder().decode(new Uint8Array(toArrayBuffer(srtPtr, 0, srtLen))) : ''
+    lib.symbols.ztts_bytes_free_v1(wavPtr, wavLen)
+    if (srtPtr && srtLen > 0) lib.symbols.ztts_bytes_free_v1(srtPtr, srtLen)
+    return { wav, srt }
   }
   synthesize(voice: Voice, text: string, opts?: SynthOptions): SynthesizedAudio {
     const bytes = new TextEncoder().encode(text)
