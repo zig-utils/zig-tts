@@ -56,6 +56,15 @@ pub const SynthOptions = extern struct {
     _pad1: [6]u8,
 };
 
+pub const AudioStats = extern struct {
+    size: u32,
+    rms_db: f32,
+    peak_db: f32,
+    silence_ratio: f32,
+    duration_sec: f64,
+    clipped_samples: usize,
+};
+
 pub const EngineHandle = struct {
     engine: tts.TtsEngine,
 };
@@ -97,6 +106,43 @@ export fn ztts_preset_count_v1() usize {
 export fn ztts_preset_id_v1(index: usize) ?[*:0]const u8 {
     if (index >= tts.voice.presets.builtin_presets.len) return null;
     return tts.voice.presets.builtin_presets[index].id.ptr;
+}
+
+export fn ztts_resolve_alias_v1(voice_id: ?[*:0]const u8) ?[*:0]const u8 {
+    const vid = voice_id orelse return null;
+    const s = std.mem.span(vid);
+    for (tts.voice.presets.openai_aliases) |a| {
+        if (std.ascii.eqlIgnoreCase(s, a.alias)) return a.target_id.ptr;
+    }
+    return vid;
+}
+
+export fn ztts_strip_markup_v1(text: ?[*]const u8, text_len: usize, out_clean: ?*?[*]u8, out_len: ?*usize) Status {
+    const tp = text orelse return .invalid_argument;
+    const oc = out_clean orelse return .invalid_argument;
+    const ol = out_len orelse return .invalid_argument;
+    oc.* = null;
+    ol.* = 0;
+    const clean = tts.g2p.markup.stripMarkup(cAlloc(), tp[0..text_len]) catch |err| {
+        setLastError(@errorName(err));
+        return .out_of_memory;
+    };
+    oc.* = clean.ptr;
+    ol.* = clean.len;
+    return .ok;
+}
+
+export fn ztts_analyze_pcm_v1(pcm: ?[*]const f32, sample_count: usize, sample_rate: u32, out_stats: ?*AudioStats) Status {
+    const pp = pcm orelse return .invalid_argument;
+    const os = out_stats orelse return .invalid_argument;
+    if (os.size < @sizeOf(AudioStats) or sample_rate == 0) return .invalid_argument;
+    const st = tts.fx.master.analyzePcm(pp[0..sample_count], sample_rate);
+    os.rms_db = st.rms_db;
+    os.peak_db = st.peak_db;
+    os.silence_ratio = st.silence_ratio;
+    os.duration_sec = st.duration_sec;
+    os.clipped_samples = st.clipped_samples;
+    return .ok;
 }
 
 export fn ztts_engine_create_v1(opts: ?*const EngineOptions, out: ?*?*EngineHandle) Status {

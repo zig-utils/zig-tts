@@ -75,6 +75,21 @@ int main(void) {
   if (ztts_voice_to_json_v1(jupiter, &vjson, &vjson_len) != ZTTS_OK || !vjson || vjson_len < 32) return 17;
   ztts_bytes_free_v1(vjson, vjson_len);
 
+  if (strcmp(ztts_resolve_alias_v1("verse"), "royal_herald") != 0) return 22;
+
+  const char *ssml = "<speak>Hail [Q'nqüra](/kənˈkjʊəɹə/)!</speak>";
+  uint8_t *clean = NULL;
+  size_t clean_len = 0;
+  if (ztts_strip_markup_v1(ssml, strlen(ssml), &clean, &clean_len) != ZTTS_OK || !clean) return 23;
+  if (clean_len != 14 || memcmp(clean, "Hail Q'nq\xc3\xbcr" "a!", 14) != 0) return 24;
+  ztts_bytes_free_v1(clean, clean_len);
+
+  ztts_audio_stats_v1 stats;
+  memset(&stats, 0, sizeof stats);
+  stats.size = sizeof stats;
+  if (ztts_analyze_pcm_v1(samples, n_samples, 24000, &stats) != ZTTS_OK) return 25;
+  if (stats.duration_sec <= 0.2 || stats.peak_db <= -60.0f) return 26;
+
   ztts_audio_destroy_v1(audio);
   ztts_voice_destroy_v1(jupiter);
   ztts_engine_destroy_v1(eng);

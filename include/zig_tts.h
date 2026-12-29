@@ -91,10 +91,22 @@ typedef struct ztts_synth_options_v1 {
   uint8_t _pad1[6];
 } ztts_synth_options_v1;
 
+typedef struct ztts_audio_stats_v1 {
+  uint32_t size;
+  float rms_db;
+  float peak_db;
+  float silence_ratio;
+  double duration_sec;
+  size_t clipped_samples;
+} ztts_audio_stats_v1;
+
 uint32_t ztts_version_v1(void);
 const char *ztts_last_error_v1(void);
 size_t ztts_preset_count_v1(void);
 const char *ztts_preset_id_v1(size_t index);
+const char *ztts_resolve_alias_v1(const char *voice_id);
+ztts_status_t ztts_strip_markup_v1(const char *text, size_t text_len, uint8_t **out_clean, size_t *out_len);
+ztts_status_t ztts_analyze_pcm_v1(const float *pcm, size_t sample_count, uint32_t sample_rate, ztts_audio_stats_v1 *out_stats);
 
 ztts_status_t ztts_engine_create_v1(const ztts_engine_options_v1 *opts, ztts_engine_t **out);
 void ztts_engine_destroy_v1(ztts_engine_t *engine);

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'bun:test'
-import { listPresets, TtsEngine, version } from './index'
+import { analyzePcm, listPresets, resolveAlias, stripMarkup, TtsEngine, version } from './index'
 
 const pkgVersion = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version
 const [major = 0, minor = 0, patch = 0] = pkgVersion.split('.').map(Number)
@@ -110,6 +110,14 @@ describe('zig-tts Bun FFI', () => {
     expect(refAudio.engine).toBe('formant')
     const aiff = refAudio.encode('aiff')
     expect(new TextDecoder().decode(aiff.slice(0, 4))).toBe('FORM')
+
+    // Utility exports: resolveAlias, stripMarkup, analyzePcm
+    expect(resolveAlias('verse')).toBe('royal_herald')
+    expect(stripMarkup('<speak>Hail [Q\'nqüra](/kənˈkjʊəɹə/)!<break strength="strong"/></speak>')).toBe("Hail Q'nqüra!")
+    const stats = analyzePcm(refAudio.samples(), refAudio.sampleRate)
+    expect(stats.durationSeconds).toBeGreaterThan(1.0)
+    expect(stats.peakDb).toBeLessThanOrEqual(-0.5)
+    expect(stats.clippedSamples).toBe(0)
     void shimmer
   })
 })

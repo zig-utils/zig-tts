@@ -47,6 +47,9 @@ const symbols = {
   ztts_last_error_v1: { args: [], returns: FFIType.ptr },
   ztts_preset_count_v1: { args: [], returns: FFIType.u64 },
   ztts_preset_id_v1: { args: [FFIType.u64], returns: FFIType.ptr },
+  ztts_resolve_alias_v1: { args: [FFIType.cstring], returns: FFIType.ptr },
+  ztts_strip_markup_v1: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+  ztts_analyze_pcm_v1: { args: [FFIType.ptr, FFIType.u64, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
   ztts_engine_create_v1: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_engine_destroy_v1: { args: [FFIType.ptr], returns: FFIType.void },
   ztts_voice_load_preset_v1: { args: [FFIType.ptr, FFIType.cstring, FFIType.ptr], returns: FFIType.i32 },
@@ -169,6 +172,14 @@ export interface DialogueOutput {
   vtt: string
 }
 
+export interface AudioStats {
+  rmsDb: number
+  peakDb: number
+  silenceRatio: number
+  durationSeconds: number
+  clippedSamples: number
+}
+
 export interface DialogueSrtOutput {
   wav: Uint8Array
   srt: string
@@ -197,6 +208,39 @@ export function listPresets(): string[] {
     if (p) out.push(new CString(p).toString())
   }
   return out
+}
+
+export function resolveAlias(voiceId: string): string {
+  const buf = Buffer.from(`${voiceId}\0`)
+  const p = lib.symbols.ztts_resolve_alias_v1(buf)
+  return p ? new CString(p).toString() : voiceId
+}
+
+export function stripMarkup(text: string): string {
+  const bytes = new TextEncoder().encode(text)
+  const rc = lib.symbols.ztts_strip_markup_v1(ptr(bytes), bytes.length, ptr(outPtr), ptr(outLen))
+  if (rc !== 0) throw new TtsError(rc, lastError())
+  const p = Number(outPtr[0]!)
+  const len = Number(outLen[0]!)
+  const str = len > 0 ? new TextDecoder().decode(new Uint8Array(toArrayBuffer(p, 0, len))) : ''
+  if (p && len > 0) lib.symbols.ztts_bytes_free_v1(p, len)
+  return str
+}
+
+export function analyzePcm(samples: Float32Array, sampleRate: number): AudioStats {
+  // Layout of ztts_audio_stats_v1 (32 bytes on 64-bit: u32 size, f32 rms, f32 peak, f32 silence, f64 dur, u64 clipped)
+  const buf = new ArrayBuffer(32)
+  const dv = new DataView(buf)
+  dv.setUint32(0, 32, true)
+  const rc = lib.symbols.ztts_analyze_pcm_v1(ptr(samples), samples.length, sampleRate, ptr(buf))
+  if (rc !== 0) throw new TtsError(rc, lastError())
+  return {
+    rmsDb: dv.getFloat32(4, true),
+    peakDb: dv.getFloat32(8, true),
+    silenceRatio: dv.getFloat32(12, true),
+    durationSeconds: dv.getFloat64(16, true),
+    clippedSamples: Number(dv.getBigUint64(24, true)),
+  }
 }
 
 function encodeSynthOptions(opts?: SynthOptions): { buf: ArrayBuffer, keep: Uint8Array[] } | null {
