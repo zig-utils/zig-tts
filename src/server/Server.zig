@@ -113,9 +113,15 @@ fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, re
 
     if (std.mem.eql(u8, path, "/api/aliases")) {
         if (req.method != .GET) return writeMethodNotAllowed(res, "GET, OPTIONS");
+        handleListAliases(res);
+        return;
+    }
+
+    if (std.mem.eql(u8, path, "/openapi.json")) {
+        if (req.method != .GET) return writeMethodNotAllowed(res, "GET, OPTIONS");
         res.status = 200;
         res.content_type = "application/json; charset=utf-8";
-        res.writeBody("{\"alloy\":\"hero_female\",\"echo\":\"hero_male\",\"fable\":\"narrator\",\"onyx\":\"commander\",\"nova\":\"announcer\",\"shimmer\":\"ethereal_oracle\",\"ash\":\"elder_sage\",\"coral\":\"merchant\",\"sage\":\"scholar\"}\n") catch {};
+        res.writeBody(openapi_spec_json) catch {};
         return;
     }
 
@@ -164,6 +170,15 @@ fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, re
             const vid = rest[0 .. rest.len - "/export".len];
             const want_json = if (queryParam(req.target, "format")) |fv| std.ascii.eqlIgnoreCase(fv, "json") else false;
             handleVoiceExportPreset(state, vid, want_json, res);
+            return;
+        }
+        if (std.mem.endsWith(u8, rest, "/similarity")) {
+            const vid = rest[0 .. rest.len - "/similarity".len];
+            const other = queryParam(req.target, "with") orelse {
+                writeError(res, 400, "Missing required query parameter `with`");
+                return;
+            };
+            handleVoiceSimilarity(state, vid, other, res);
             return;
         }
         if (rest.len > 0 and std.mem.indexOfScalar(u8, rest, '/') == null) {
@@ -500,10 +515,29 @@ fn handleStudioPreview(state: *AppState, req: *const http.Request, res: *http.Re
     const p_obj = parsed.value.object;
     const style: ?[]const u8 = if (p_obj.get("style")) |sv| (if (sv == .string and sv.string.len > 0) sv.string else null) else null;
     const sr: u32 = if (p_obj.get("sample_rate")) |srv| (if (srv == .integer and srv.integer >= 8000 and srv.integer <= 192000) @intCast(srv.integer) else 0) else 0;
+    const speed: f32 = if (p_obj.get("speed")) |sv| switch (sv) {
+        .float => |f| @floatCast(f),
+        .integer => |n| @floatFromInt(n),
+        else => 0.0,
+    } else 0.0;
+    const pitch_st: f32 = if (p_obj.get("pitch_semitones")) |pv| switch (pv) {
+        .float => |f| @floatCast(f),
+        .integer => |n| @floatFromInt(n),
+        else => 0.0,
+    } else 0.0;
+    const apply_fx: bool = if (p_obj.get("apply_fx")) |fv| (if (fv == .bool) fv.bool else true) else true;
+    const strict_markup: bool = if (p_obj.get("strict_markup")) |mv| (mv == .bool and mv.bool) else false;
     const fmt_s = if (p_obj.get("format")) |fv| (if (fv == .string) fv.string else "wav") else "wav";
     const fmt = tts.OutputFormat.parse(fmt_s) catch .wav_s16;
 
-    var audio_res = state.engine.synthesize(&v, text_v.string, .{ .style = style, .sample_rate = sr }) catch {
+    var audio_res = state.engine.synthesize(&v, text_v.string, .{
+        .style = style,
+        .speed = speed,
+        .pitch_semitones = pitch_st,
+        .sample_rate = sr,
+        .apply_fx = apply_fx,
+        .strict_markup = strict_markup,
+    }) catch {
         writeError(res, 500, "Synthesis failed");
         return;
     };
@@ -811,6 +845,68 @@ fn handleVoiceExportPreset(state: *AppState, voice_id: []const u8, want_json: bo
     res.status = 200;
     res.content_type = "application/octet-stream";
     res.writeBody(packed_bytes) catch {};
+}
+
+const openapi_spec_json: []const u8 =
+    \\{"openapi":"3.0.3","info":{"title":"zig-tts API","version":"0.1.0","description":"Pure-Zig voice creation, sculpting, cloning, and hybrid TTS engine (OpenAI-compatible + Studio API)."},
+    \\"paths":{
+    \\"/health":{"get":{"summary":"Service health check"}},
+    \\"/api/metrics":{"get":{"summary":"Runtime request, synthesis, audio duration, and uptime counters"}},
+    \\"/api/aliases":{"get":{"summary":"List OpenAI voice alias mappings"}},
+    \\"/v1/models":{"get":{"summary":"List available synthesis engines"}},
+    \\"/v1/audio/voices":{"get":{"summary":"List built-in voices (supports ?pack, ?locale, ?q)"}},
+    \\"/v1/audio/speech":{"post":{"summary":"OpenAI-compatible TTS synthesis (supports instructions, stream, inline voiceA:w+voiceB:w blending)"}},
+    \\"/api/voices":{"get":{"summary":"List built-in voices (supports ?pack, ?locale, ?q)"}},
+    \\"/api/voices/{id}":{"get":{"summary":"Get canonical .voice.json recipe for a voice"}},
+    \\"/api/voices/{id}/audition":{"get":{"summary":"Synthesize a quick WAV audition sample for a voice"}},
+    \\"/api/voices/{id}/export":{"get":{"summary":"Download a .zvoice pack or ?format=json .voice.json recipe"}},
+    \\"/api/voices/{id}/similarity":{"get":{"summary":"Compute 256-dim style cosine similarity against ?with={otherId}"}},
+    \\"/api/voice/validate":{"post":{"summary":"Validate a .voice.json or .zvoice pack and return canonical JSON"}},
+    \\"/api/phonemize":{"post":{"summary":"Pure-Zig EN/DE/FR G2P IPA transcription"}},
+    \\"/api/preview":{"post":{"summary":"Synthesize from an inline .voice.json recipe"}},
+    \\"/api/blend":{"post":{"summary":"SLERP-blend up to 16 voices and synthesize"}},
+    \\"/api/dialogue":{"post":{"summary":"Render stereo multi-speaker dialogue (?format=wav|flac|aiff|vtt|srt)"}},
+    \\"/api/clone":{"post":{"summary":"Zero-shot + few-shot clone a .zvoice from WAV/FLAC/OGG/AIFF audio"}},
+    \\"/api/export":{"post":{"summary":"Pack a .voice.json recipe into an integrity-checked .zvoice binary"}}
+    \\}}
+    \\
+;
+
+fn handleListAliases(res: *http.Response) void {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(res.gpa);
+    out.append(res.gpa, '{') catch return;
+    for (tts.voice.presets.openai_aliases, 0..) |a, i| {
+        if (i > 0) out.append(res.gpa, ',') catch return;
+        const pair = std.fmt.allocPrint(res.gpa, "\"{s}\":\"{s}\"", .{ a.alias, a.target_id }) catch return;
+        out.appendSlice(res.gpa, pair) catch return;
+    }
+    out.appendSlice(res.gpa, "}\n") catch return;
+    res.status = 200;
+    res.content_type = "application/json; charset=utf-8";
+    res.writeBody(out.items) catch {};
+}
+
+fn handleVoiceSimilarity(state: *AppState, id_a: []const u8, id_b: []const u8, res: *http.Response) void {
+    var va = resolveVoiceSpec(state, id_a) catch {
+        writeError(res, 404, "Unknown source voice preset");
+        return;
+    };
+    defer va.deinit(state.allocator);
+    var vb = resolveVoiceSpec(state, id_b) catch {
+        writeError(res, 404, "Unknown target voice preset");
+        return;
+    };
+    defer vb.deinit(state.allocator);
+    const sim: f32 = if (va.styleForLength(0)) |sa| (if (vb.styleForLength(0)) |sb| tts.voice.blend.cosineSimilarity(sa, sb) else 0.0) else 0.0;
+    const body = std.fmt.allocPrint(res.gpa, "{{\"voice_a\":\"{s}\",\"voice_b\":\"{s}\",\"cosine_similarity\":{d:.4}}}\n", .{
+        va.id,
+        vb.id,
+        sim,
+    }) catch return;
+    res.status = 200;
+    res.content_type = "application/json; charset=utf-8";
+    res.writeBody(body) catch {};
 }
 
 fn handleVoiceValidate(state: *AppState, req: *const http.Request, res: *http.Response) void {
