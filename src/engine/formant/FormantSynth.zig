@@ -169,6 +169,16 @@ pub fn synthesizeSegments(
                 phones.items[phones.items.len - 1].dur_samples = @intFromFloat(@as(f32, @floatFromInt(phones.items[phones.items.len - 1].dur_samples)) * 1.38);
                 continue;
             }
+            // Coalesce IPA affricates (`tʃ` -> `ʧ`, `dʒ` -> `ʤ`) for crisp single-release articulation
+            if (ci + 1 < cps.items.len and ((cp == 't' and cps.items[ci + 1] == 'ʃ') or (cp == 'd' and cps.items[ci + 1] == 'ʒ'))) {
+                const aff_cp: u21 = if (cp == 't') 'ʧ' else 'ʤ';
+                if (phonemes.targetForCodepoint(aff_cp)) |tgt| {
+                    const dur_samp: usize = @max(64, @as(usize, @intFromFloat(tgt.dur_ms / speed * sr_f / 1000.0)));
+                    try phones.append(allocator, .{ .target = tgt, .stressed = next_stressed, .dur_samples = dur_samp });
+                    ci += 1;
+                    continue;
+                }
+            }
             if (phonemes.targetForCodepoint(cp)) |tgt| {
                 // Coalesce diphthongs into one gliding phone
                 if (tgt.is_vowel and ci + 1 < cps.items.len and isDiphthongPair(cp, cps.items[ci + 1])) {
@@ -283,14 +293,15 @@ pub fn synthesizeSegments(
 
                 // Update resonators every 16 samples (0.67 ms control frame)
                 if ((s & 15) == 0) {
+                    const bw_shift = math.clamp(params.formant_shift, 0.85, 1.25);
                     for (0..5) |k| {
-                        const bw_scale: f32 = if (p.nasalized and k == 0) 1.45 else 1.0;
+                        const bw_scale: f32 = (if (p.nasalized and k == 0) @as(f32, 1.45) else @as(f32, 1.0)) * bw_shift;
                         cascade[k].set(cur_f[k] * params.formant_shift, cur_b[k] * bw_scale, sr_f);
                     }
                     if (p.nasalized) {
                         nasal_zero.set(1050.0 * math.clamp(params.formant_shift, 0.82, 1.25), 250.0, sr_f);
                     }
-                    fric_res.set(p.target.fric_hz * math.clamp(params.formant_shift, 0.85, 1.25), p.target.fric_bw, sr_f);
+                    fric_res.set(p.target.fric_hz * bw_shift, p.target.fric_bw, sr_f);
                 }
 
                 // Stop closure -> release burst + voiceless VOT aspiration envelope
@@ -314,13 +325,19 @@ pub fn synthesizeSegments(
                     }
                 }
 
+                // Subtle phrase-final glottal fry / vocal creak on declarative endings for low voices
+                const creak: f32 = if (seg.intonation == .declarative and u_clause > 0.88 and f0_now < 145.0)
+                    (u_clause - 0.88) / 0.12
+                else
+                    0.0;
+
                 // Voiced cascade branch
                 const g_in = src.nextSample(.{
-                    .f0_hz = f0_now,
+                    .f0_hz = f0_now * (1.0 - 0.06 * creak),
                     .open_quotient = params.open_quotient,
                     .breathiness = params.breathiness,
-                    .jitter = params.jitter,
-                    .shimmer = params.shimmer,
+                    .jitter = math.clamp(params.jitter + 0.025 * creak, 0.002, 0.06),
+                    .shimmer = math.clamp(params.shimmer + 0.05 * creak, 0.01, 0.14),
                 });
                 const asp_in = src.nextNoise() * ah * 0.26;
                 var voiced = g_in * av + asp_in;

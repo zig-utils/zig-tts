@@ -75,6 +75,11 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             i += 4;
             continue;
         }
+        if (std.mem.startsWith(u8, rem, "ill") and i > 0) {
+            try out.appendSlice(allocator, "j");
+            i += 3;
+            continue;
+        }
 
         if (rem.len >= 2) {
             const d = rem[0..2];
@@ -82,7 +87,28 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             const not_followed_by_vowel_or_nasal = (!isAsciiVowel(after) and after != 'n' and after != 'm');
 
             if (std.mem.eql(u8, d, "ch")) {
-                try out.appendSlice(allocator, "ʃ");
+                // ch before r/l (chronique, chrétien) -> /k/, otherwise /ʃ/
+                try out.appendSlice(allocator, if (after == 'r' or after == 'l') "k" else "ʃ");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "gu") and (after == 'e' or after == 'i' or after == 'y')) {
+                try out.appendSlice(allocator, "ɡ");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "ge") and (after == 'a' or after == 'o')) {
+                try out.appendSlice(allocator, "ʒ");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "ss")) {
+                try out.appendSlice(allocator, "s");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "oy")) {
+                try out.appendSlice(allocator, "waj");
                 i += 2;
                 continue;
             }

@@ -40,6 +40,8 @@ pub fn main(init: std.process.Init) !void {
 
     if (std.mem.eql(u8, cmd, "speak")) {
         try cmdSpeak(gpa, io, out, args[2..]);
+    } else if (std.mem.eql(u8, cmd, "phonemize") or std.mem.eql(u8, cmd, "g2p")) {
+        try cmdPhonemize(gpa, out, args[2..]);
     } else if (std.mem.eql(u8, cmd, "voice") or std.mem.eql(u8, cmd, "voices")) {
         try cmdVoice(gpa, io, out, args[2..]);
     } else if (std.mem.eql(u8, cmd, "batch")) {
@@ -62,8 +64,9 @@ fn printHelp(out: *std.Io.Writer) !void {
         \\zig-tts — Pure-Zig Voice Creation & Hybrid TTS Engine
         \\
         \\Commands:
-        \\  tts speak <text> [options]     Synthesize speech to WAV/FLAC/ADPCM/PCM or live audio
-        \\  tts voice list                 List all 12 default + 12 Settlers III built-in voices
+        \\  tts speak <text|--stdin> [opts]        Synthesize speech to WAV/FLAC/ADPCM/PCM or --play
+        \\  tts phonemize <text> [--locale en|de|fr] Print pure-Zig IPA transcription without synthesis
+        \\  tts voice list                         List all 12 default + 12 Settlers III built-in voices
         \\  tts voice inspect <id|file>    Print voice JSON recipe
         \\  tts voice blend --from id:w... Create a custom SLERP-blended .zvoice pack
         \\  tts voice clone --ref in.wav   Clone a custom .zvoice from a 3-15s WAV recording
@@ -335,10 +338,34 @@ fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     }
 }
 
+fn cmdPhonemize(gpa: std.mem.Allocator, out: *std.Io.Writer, args: []const []const u8) !void {
+    var text: ?[]const u8 = null;
+    var locale: tts.Locale = .en;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        if ((std.mem.eql(u8, args[i], "--locale") or std.mem.eql(u8, args[i], "-l")) and i + 1 < args.len) {
+            i += 1;
+            locale = tts.Locale.parse(args[i]);
+        } else if (text == null and args[i].len > 0 and args[i][0] != '-') {
+            text = args[i];
+        }
+    }
+    const input = text orelse return error.MissingText;
+    var engine = try tts.TtsEngine.init(gpa, .{});
+    defer engine.deinit();
+    var g2p = try tts.g2p.frontend.phonemize(gpa, input, .{
+        .locale = locale,
+        .secondary_lexicon = &engine.global_lexicon,
+    });
+    defer g2p.deinit(gpa);
+    try out.print("/{s}/\n", .{g2p.full_ipa});
+}
+
 fn cmdBatch(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []const []const u8) !void {
     if (args.len == 0) return error.MissingManifest;
     var eng_pref: tts.voice.Voice.EnginePreference = .auto;
     var force_rebuild = false;
+    var force_vtt = false;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--engine") and i + 1 < args.len) {
@@ -346,12 +373,15 @@ fn cmdBatch(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
             eng_pref = tts.voice.Voice.EnginePreference.parse(args[i]);
         } else if (std.mem.eql(u8, args[i], "--force")) {
             force_rebuild = true;
+        } else if (std.mem.eql(u8, args[i], "--vtt")) {
+            force_vtt = true;
         }
     }
     const raw = try readFileAll(gpa, io, args[0]);
     defer gpa.free(raw);
     var manifest = try tts.batch.Pipeline.parseManifest(gpa, raw);
     defer manifest.deinit(gpa);
+    if (force_vtt) manifest.emit_vtt = true;
 
     var engine = try tts.TtsEngine.init(gpa, .{});
     defer engine.deinit();

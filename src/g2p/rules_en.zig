@@ -37,6 +37,26 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             i += 4;
             continue;
         }
+        if (std.mem.startsWith(u8, rem, "ture") and i + 4 == word.len) {
+            try out.appendSlice(allocator, "tʃəɹ");
+            i += 4;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "sure") and i + 4 == word.len and i > 0) {
+            try out.appendSlice(allocator, "ʒəɹ");
+            i += 4;
+            continue;
+        }
+        if ((std.mem.startsWith(u8, rem, "cial") or std.mem.startsWith(u8, rem, "tial")) and i + 4 == word.len) {
+            try out.appendSlice(allocator, "ʃəl");
+            i += 4;
+            continue;
+        }
+        if ((std.mem.startsWith(u8, rem, "able") or std.mem.startsWith(u8, rem, "ible")) and i + 4 == word.len and word.len > 5) {
+            try out.appendSlice(allocator, "əbəl");
+            i += 4;
+            continue;
+        }
         if (std.mem.startsWith(u8, rem, "ough")) {
             try out.appendSlice(allocator, "oʊ");
             i += 4;
@@ -62,6 +82,21 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             i += 3;
             continue;
         }
+        if (std.mem.startsWith(u8, rem, "ear") and (i + 3 == word.len or !isVowel(word[i + 3]))) {
+            try out.appendSlice(allocator, "ɪɹ");
+            i += 3;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "air") or (std.mem.startsWith(u8, rem, "are") and i + 3 == word.len and word.len > 3)) {
+            try out.appendSlice(allocator, "ɛɹ");
+            i += 3;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "ore") and i + 3 == word.len) {
+            try out.appendSlice(allocator, "ɔːɹ");
+            i += 3;
+            continue;
+        }
         if (std.mem.startsWith(u8, rem, "ing") and i + 3 == word.len) {
             try out.appendSlice(allocator, "ɪŋ");
             i += 3;
@@ -71,6 +106,27 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
             try out.appendSlice(allocator, "əs");
             i += 3;
             continue;
+        }
+        // Final syllabic -le after stop/fricative (e.g. "noble", "temple", "castle", "fiddle")
+        if (rem.len == 3 and rem[1] == 'l' and rem[2] == 'e' and !isVowel(rem[0]) and i > 0) {
+            const c0 = rem[0];
+            if (c0 == 'b' or c0 == 'p' or c0 == 't' or c0 == 'd' or c0 == 'g' or c0 == 'k' or c0 == 'c' or c0 == 'f' or c0 == 'z') {
+                const cons: []const u8 = switch (c0) {
+                    'b' => "b",
+                    'p' => "p",
+                    't' => "t",
+                    'd' => "d",
+                    'g' => "ɡ",
+                    'k', 'c' => "k",
+                    'f' => "f",
+                    'z' => "z",
+                    else => "",
+                };
+                try out.appendSlice(allocator, cons);
+                try out.appendSlice(allocator, "əl");
+                i += 3;
+                continue;
+            }
         }
 
         // Digraphs
@@ -87,7 +143,7 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
                 continue;
             }
             if (std.mem.eql(u8, d, "th")) {
-                try out.appendSlice(allocator, if (i == 0 and word.len <= 4) "ð" else "θ");
+                try out.appendSlice(allocator, "θ");
                 i += 2;
                 continue;
             }
@@ -96,8 +152,28 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
                 i += 2;
                 continue;
             }
+            if (std.mem.eql(u8, d, "gh")) {
+                // Word-initial gh -> /g/ (ghost), otherwise silent
+                if (i == 0) try out.appendSlice(allocator, "ɡ");
+                i += 2;
+                continue;
+            }
             if (std.mem.eql(u8, d, "wh")) {
-                try out.appendSlice(allocator, "w");
+                if (i + 2 < word.len and word[i + 2] == 'o') {
+                    try out.appendSlice(allocator, "h");
+                } else {
+                    try out.appendSlice(allocator, "w");
+                }
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "mb") and i + 2 == word.len) {
+                try out.appendSlice(allocator, "m");
+                i += 2;
+                continue;
+            }
+            if (std.mem.eql(u8, d, "bt") and i + 2 == word.len) {
+                try out.appendSlice(allocator, "t");
                 i += 2;
                 continue;
             }
@@ -126,12 +202,12 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
                 i += 2;
                 continue;
             }
-            if (std.mem.eql(u8, d, "ee") or std.mem.eql(u8, d, "ea")) {
+            if (std.mem.eql(u8, d, "ee") or std.mem.eql(u8, d, "ea") or std.mem.eql(u8, d, "ie")) {
                 try out.appendSlice(allocator, "iː");
                 i += 2;
                 continue;
             }
-            if (std.mem.eql(u8, d, "oo")) {
+            if (std.mem.eql(u8, d, "oo") or std.mem.eql(u8, d, "ew") or (std.mem.eql(u8, d, "ue") and i + 2 == word.len)) {
                 try out.appendSlice(allocator, "uː");
                 i += 2;
                 continue;

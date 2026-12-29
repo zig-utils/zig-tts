@@ -19,6 +19,9 @@ pub const AppState = struct {
     allocator: std.mem.Allocator,
     engine: *const tts.TtsEngine,
     opts: ServerOptions,
+    requests_total: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    synth_total: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    audio_ms_total: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
 };
 
 pub const ServerHandle = struct {
@@ -58,12 +61,44 @@ pub const ServerHandle = struct {
 
 fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, res: *http.Response) void {
     const state: *AppState = @ptrCast(@alignCast(raw_ctx));
+    _ = state.requests_total.fetchAdd(1, .monotonic);
     const path = req.target[0 .. std.mem.indexOfScalar(u8, req.target, '?') orelse req.target.len];
+
+    // CORS headers for browser studio & local game dev servers
+    res.addHeader("Access-Control-Allow-Origin: *") catch {};
+    res.addHeader("Access-Control-Allow-Methods: GET, POST, OPTIONS") catch {};
+    res.addHeader("Access-Control-Allow-Headers: Content-Type, Authorization") catch {};
+    res.addHeader("Access-Control-Expose-Headers: X-TTS-LUFS, X-TTS-IPA, X-TTS-Stream-Clauses, X-TTS-Clone-F0, X-TTS-Clone-Duration") catch {};
+
+    if (req.method == .OPTIONS) {
+        res.status = 204;
+        return;
+    }
 
     if (req.method == .GET and std.mem.eql(u8, path, "/health")) {
         res.status = 200;
         res.content_type = "application/json; charset=utf-8";
         res.writeBody("{\"status\":\"ok\",\"service\":\"zig-tts\"}\n") catch {};
+        return;
+    }
+
+    if (req.method == .GET and std.mem.eql(u8, path, "/api/metrics")) {
+        const reqs = state.requests_total.load(.monotonic);
+        const synths = state.synth_total.load(.monotonic);
+        const ms = state.audio_ms_total.load(.monotonic);
+        const body = std.fmt.allocPrint(res.gpa, "{{\"requests\":{d},\"syntheses\":{d},\"audio_seconds\":{d:.2}}}\n", .{
+            reqs,
+            synths,
+            @as(f64, @floatFromInt(ms)) / 1000.0,
+        }) catch return;
+        res.status = 200;
+        res.content_type = "application/json; charset=utf-8";
+        res.writeBody(body) catch {};
+        return;
+    }
+
+    if (req.method == .POST and std.mem.eql(u8, path, "/api/phonemize")) {
+        handlePhonemize(state, req, res);
         return;
     }
 
@@ -128,6 +163,77 @@ fn handleListVoices(res: *http.Response) void {
     res.writeBody(out.items) catch {};
 }
 
+fn resolveVoiceSpec(state: *AppState, voice_spec: []const u8) !tts.Voice {
+    // Inline blend syntax in OpenAI `voice` field: `"settlers.jupiter:0.6+settlers.horus:0.4"`
+    if (std.mem.indexOfScalar(u8, voice_spec, '+') != null) {
+        var comps: [16]tts.voice.Voice.BlendComponent = undefined;
+        var count: usize = 0;
+        var it = std.mem.splitScalar(u8, voice_spec, '+');
+        while (it.next()) |part| {
+            if (count >= 16) break;
+            const trimmed = std.mem.trim(u8, part, " \t");
+            if (trimmed.len == 0) continue;
+            if (std.mem.indexOfScalar(u8, trimmed, ':')) |col| {
+                const w = std.fmt.parseFloat(f32, trimmed[col + 1 ..]) catch 1.0;
+                comps[count] = .{ .voice_id = trimmed[0..col], .weight = w };
+            } else {
+                comps[count] = .{ .voice_id = trimmed, .weight = 1.0 };
+            }
+            count += 1;
+        }
+        if (count > 0) {
+            return state.engine.blendVoices("inline_blend", comps[0..count], .{}, .{}, .{});
+        }
+    }
+    return state.engine.loadPresetVoice(voice_spec);
+}
+
+fn handlePhonemize(state: *AppState, req: *const http.Request, res: *http.Response) void {
+    const parsed = std.json.parseFromSlice(std.json.Value, res.gpa, req.body, .{}) catch {
+        writeError(res, 400, "Invalid JSON body");
+        return;
+    };
+    defer parsed.deinit();
+    if (parsed.value != .object) {
+        writeError(res, 400, "Expected JSON object");
+        return;
+    }
+    const obj = parsed.value.object;
+    const text_v = obj.get("text") orelse {
+        writeError(res, 400, "Missing `text` field");
+        return;
+    };
+    if (text_v != .string or text_v.string.len == 0) {
+        writeError(res, 400, "`text` must be a non-empty string");
+        return;
+    }
+    const loc = if (obj.get("locale")) |lv| (if (lv == .string) tts.Locale.parse(lv.string) else tts.Locale.en) else tts.Locale.en;
+    var g2p = tts.g2p.frontend.phonemize(state.allocator, text_v.string, .{
+        .locale = loc,
+        .secondary_lexicon = &state.engine.global_lexicon,
+    }) catch {
+        writeError(res, 500, "Phonemization failed");
+        return;
+    };
+    defer g2p.deinit(state.allocator);
+
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(res.gpa);
+    out.appendSlice(res.gpa, "{\"locale\":\"") catch return;
+    out.appendSlice(res.gpa, loc.code()) catch return;
+    out.appendSlice(res.gpa, "\",\"ipa\":\"") catch return;
+    for (g2p.full_ipa) |c| switch (c) {
+        '"' => out.appendSlice(res.gpa, "\\\"") catch return,
+        '\\' => out.appendSlice(res.gpa, "\\\\") catch return,
+        else => out.append(res.gpa, c) catch return,
+    };
+    const tail = std.fmt.allocPrint(res.gpa, "\",\"segments\":{d}}}\n", .{g2p.segments.len}) catch return;
+    out.appendSlice(res.gpa, tail) catch return;
+    res.status = 200;
+    res.content_type = "application/json; charset=utf-8";
+    res.writeBody(out.items) catch {};
+}
+
 fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Response) void {
     const parsed = std.json.parseFromSlice(std.json.Value, res.gpa, req.body, .{}) catch {
         writeError(res, 400, "Invalid JSON body");
@@ -161,7 +267,7 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
     const style: ?[]const u8 = if (obj.get("style")) |sv| (if (sv == .string) sv.string else null) else null;
     const want_stream = if (obj.get("stream")) |sv| (sv == .bool and sv.bool) else false;
 
-    var v = state.engine.loadPresetVoice(voice_id) catch {
+    var v = resolveVoiceSpec(state, voice_id) catch {
         writeError(res, 404, "Unknown voice preset");
         return;
     };
@@ -187,6 +293,8 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
             writeError(res, 500, "Streaming synthesis failed");
             return;
         };
+        _ = state.synth_total.fetchAdd(1, .monotonic);
+        _ = state.audio_ms_total.fetchAdd(@intCast(@as(u64, sc.pcm.items.len) * 1000 / @max(sc.sample_rate, 1)), .monotonic);
         const encoded = tts.fx.master.encode(state.allocator, sc.pcm.items, sc.sample_rate, fmt) catch {
             writeError(res, 500, "Audio encoding failed");
             return;
@@ -206,6 +314,8 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
         return;
     };
     defer audio_res.deinit(state.allocator);
+    _ = state.synth_total.fetchAdd(1, .monotonic);
+    _ = state.audio_ms_total.fetchAdd(@intCast(@as(u64, audio_res.samples.len) * 1000 / @max(audio_res.sample_rate, 1)), .monotonic);
 
     const encoded = audio_res.encode(state.allocator, fmt) catch {
         writeError(res, 500, "Audio encoding failed");

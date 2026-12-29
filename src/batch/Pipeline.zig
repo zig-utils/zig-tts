@@ -22,6 +22,7 @@ pub const BatchManifest = struct {
     formats: []master.OutputFormat,
     out_dir: []u8,
     manifest_out: []u8,
+    emit_vtt: bool = false,
     entries: []BatchEntry,
 
     pub fn deinit(self: *BatchManifest, a: std.mem.Allocator) void {
@@ -57,6 +58,7 @@ pub fn parseManifest(allocator: std.mem.Allocator, json_bytes: []const u8) !Batc
     errdefer allocator.free(out_dir);
     const manifest_out = try allocator.dupe(u8, if (obj.get("manifest_out")) |v| (if (v == .string) v.string else "voices_out/manifest.json") else "voices_out/manifest.json");
     errdefer allocator.free(manifest_out);
+    const emit_vtt = if (obj.get("vtt")) |v| (v == .bool and v.bool) else false;
 
     var fmts: std.ArrayList(master.OutputFormat) = .empty;
     errdefer fmts.deinit(allocator);
@@ -110,6 +112,7 @@ pub fn parseManifest(allocator: std.mem.Allocator, json_bytes: []const u8) !Batc
         .formats = try fmts.toOwnedSlice(allocator),
         .out_dir = out_dir,
         .manifest_out = manifest_out,
+        .emit_vtt = emit_vtt,
         .entries = try entries.toOwnedSlice(allocator),
     };
 }
@@ -117,7 +120,7 @@ pub fn parseManifest(allocator: std.mem.Allocator, json_bytes: []const u8) !Batc
 /// Compute a deterministic SHA-256 hex digest identifying a batch entry's exact synthesis inputs.
 pub fn entryCacheHex(entry: BatchEntry, voice_json: []const u8, sample_rate: u32) [64]u8 {
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
-    hasher.update("zig-tts-batch-v2|");
+    hasher.update("zig-tts-batch-v3|");
     hasher.update(entry.id);
     hasher.update("|");
     hasher.update(entry.voice);
@@ -145,10 +148,51 @@ fn sanitizeFileId(allocator: std.mem.Allocator, id: []const u8) ![]u8 {
     return out;
 }
 
+/// Compute a 16-bin normalized RMS lip-sync envelope (`0..100`) across a PCM clip so game
+/// portraits can animate mouth movement directly from `manifest.json`.
+pub fn computeLipSyncEnvelope(pcm: []const f32) [16]u8 {
+    var env: [16]u8 = @splat(0);
+    if (pcm.len == 0) return env;
+    var rms_vals: [16]f32 = @splat(0.0);
+    var max_rms: f32 = 1e-6;
+    for (0..16) |b| {
+        const s0 = b * pcm.len / 16;
+        const s1 = @max(s0 + 1, (b + 1) * pcm.len / 16);
+        var sq: f64 = 0.0;
+        for (pcm[s0..@min(s1, pcm.len)]) |v| sq += @as(f64, v) * @as(f64, v);
+        const r: f32 = @floatCast(@sqrt(sq / @as(f64, @floatFromInt(@max(s1 - s0, 1)))));
+        rms_vals[b] = r;
+        if (r > max_rms) max_rms = r;
+    }
+    for (0..16) |b| {
+        const norm = std.math.clamp(rms_vals[b] / max_rms, 0.0, 1.0);
+        env[b] = @intFromFloat(@round(norm * 100.0));
+    }
+    return env;
+}
+
+/// Format a minimal WebVTT subtitle file (`00:00:00.000 --> HH:MM:SS.mmm`) for a voice cue.
+fn writeWebVttFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8, dur_ms: u32, text: []const u8) !usize {
+    const total_s = dur_ms / 1000;
+    const ms = dur_ms % 1000;
+    const hh = total_s / 3600;
+    const mm = (total_s % 3600) / 60;
+    const ss = total_s % 60;
+    const content = try std.fmt.allocPrint(allocator, "WEBVTT\n\n00:00:00.000 --> {d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}\n{s}\n", .{
+        hh, mm, ss, ms, text,
+    });
+    defer allocator.free(content);
+    const f = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = true });
+    defer f.close(io);
+    try f.writeStreamingAll(io, content);
+    return content.len;
+}
+
 const CachedEntry = struct {
     sha256: []const u8,
     duration_ms: u32,
     lufs: f32,
+    lip_sync: [16]u8 = @splat(0),
 };
 
 fn fileExistsNonEmpty(io: std.Io, path: []const u8) bool {
@@ -218,10 +262,21 @@ pub fn runBatchWithOptions(
                                                     .integer => |ii| @floatFromInt(ii),
                                                     else => -16.0,
                                                 } else -16.0;
+                                                var lip: [16]u8 = @splat(0);
+                                                if (co.get("lipSync")) |lsv| {
+                                                    if (lsv == .array) {
+                                                        for (0..@min(16, lsv.array.items.len)) |bi| {
+                                                            if (lsv.array.items[bi] == .integer) {
+                                                                lip[bi] = @intCast(std.math.clamp(lsv.array.items[bi].integer, 0, 100));
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                                 prev_cache.put(kv.key_ptr.*, .{
                                                     .sha256 = sha_v.string,
                                                     .duration_ms = dur_ms,
                                                     .lufs = lufs,
+                                                    .lip_sync = lip,
                                                 }) catch {};
                                             }
                                         }
@@ -285,7 +340,7 @@ pub fn runBatchWithOptions(
 
         if (cache_hit) |hit| {
             summary.cached += 1;
-            try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "    \"{s}\": {{\"voice\":\"{s}\",\"locale\":\"{s}\",\"durationMs\":{d},\"lufs\":{d:.1},\"sha256\":\"{s}\",\"files\":{{", .{
+            try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "    \"{s}\": {{\"voice\":\"{s}\",\"locale\":\"{s}\",\"durationMs\":{d},\"lufs\":{d:.1},\"sha256\":\"{s}\",\"lipSync\":[", .{
                 entry.id,
                 entry.voice,
                 (entry.locale orelse voice.locale).code(),
@@ -293,11 +348,21 @@ pub fn runBatchWithOptions(
                 hit.lufs,
                 short_hash,
             }));
+            for (hit.lip_sync, 0..) |lv, bi| {
+                if (bi > 0) try out_json.append(allocator, ',');
+                try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "{d}", .{lv}));
+            }
+            try out_json.appendSlice(allocator, "],\"files\":{");
             for (manifest.formats, 0..) |fmt, fi| {
                 const rel_name = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ safe_id, fmt.extension() });
                 defer allocator.free(rel_name);
                 if (fi > 0) try out_json.append(allocator, ',');
                 try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "\"{s}\":\"{s}\"", .{ @tagName(fmt), rel_name }));
+            }
+            if (manifest.emit_vtt) {
+                const vtt_rel = try std.fmt.allocPrint(allocator, "{s}.vtt", .{safe_id});
+                defer allocator.free(vtt_rel);
+                try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, ",\"vtt\":\"{s}\"", .{vtt_rel}));
             }
             try out_json.appendSlice(allocator, "}}");
             continue;
@@ -313,8 +378,9 @@ pub fn runBatchWithOptions(
         summary.generated += 1;
 
         const dur_ms: u32 = @intFromFloat(@as(f64, @floatFromInt(res.samples.len)) * 1000.0 / @as(f64, @floatFromInt(@max(res.sample_rate, 1))));
+        const lip_env = computeLipSyncEnvelope(res.samples);
 
-        try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "    \"{s}\": {{\"voice\":\"{s}\",\"locale\":\"{s}\",\"durationMs\":{d},\"lufs\":{d:.1},\"sha256\":\"{s}\",\"files\":{{", .{
+        try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "    \"{s}\": {{\"voice\":\"{s}\",\"locale\":\"{s}\",\"durationMs\":{d},\"lufs\":{d:.1},\"sha256\":\"{s}\",\"lipSync\":[", .{
             entry.id,
             entry.voice,
             (entry.locale orelse voice.locale).code(),
@@ -322,6 +388,11 @@ pub fn runBatchWithOptions(
             res.lufs,
             short_hash,
         }));
+        for (lip_env, 0..) |lv, bi| {
+            if (bi > 0) try out_json.append(allocator, ',');
+            try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "{d}", .{lv}));
+        }
+        try out_json.appendSlice(allocator, "],\"files\":{");
 
         for (manifest.formats, 0..) |fmt, fi| {
             const encoded = try res.encode(allocator, fmt);
@@ -339,6 +410,14 @@ pub fn runBatchWithOptions(
 
             if (fi > 0) try out_json.append(allocator, ',');
             try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, "\"{s}\":\"{s}\"", .{ @tagName(fmt), rel_name }));
+        }
+        if (manifest.emit_vtt) {
+            const vtt_rel = try std.fmt.allocPrint(allocator, "{s}.vtt", .{safe_id});
+            defer allocator.free(vtt_rel);
+            const vtt_path = try std.fs.path.join(allocator, &.{ manifest.out_dir, vtt_rel });
+            defer allocator.free(vtt_path);
+            summary.bytes_written += try writeWebVttFile(allocator, io, vtt_path, dur_ms, entry.text);
+            try out_json.appendSlice(allocator, try std.fmt.bufPrint(&line_buf, ",\"vtt\":\"{s}\"", .{vtt_rel}));
         }
         try out_json.appendSlice(allocator, "}}");
     }

@@ -7,9 +7,60 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
 
+    // Determine unstressed German prefix length so primary stress lands on the root syllable
+    const stress_pos: usize = blk: {
+        const prefixes = [_][]const u8{ "ver", "zer", "ent", "emp", "be", "ge", "er" };
+        for (prefixes) |p| {
+            if (word.len >= p.len + 3 and std.mem.startsWith(u8, word, p)) break :blk p.len;
+        }
+        break :blk 0;
+    };
+    // Count vowel groups so primary stress only marks multi-syllable words
+    var v_groups: usize = 0;
+    var prev_v = false;
+    for (word) |c| {
+        const is_v = (c == 'a' or c == 'e' or c == 'i' or c == 'o' or c == 'u' or c == 'y' or c >= 0x80);
+        if (is_v and !prev_v) v_groups += 1;
+        prev_v = is_v;
+    }
+    const should_stress = (v_groups >= 2);
+
     var i: usize = 0;
     while (i < word.len) {
+        if (should_stress and i == stress_pos) try out.appendSlice(allocator, "ˈ");
         const rem = word[i..];
+
+        // Suffixes & foreign loan endings
+        if (std.mem.eql(u8, rem, "tion")) {
+            try out.appendSlice(allocator, "tsi̯oːn");
+            i += 4;
+            continue;
+        }
+        if (std.mem.eql(u8, rem, "heit")) {
+            try out.appendSlice(allocator, "haɪt");
+            i += 4;
+            continue;
+        }
+        if (std.mem.eql(u8, rem, "keit")) {
+            try out.appendSlice(allocator, "kaɪt");
+            i += 4;
+            continue;
+        }
+        if (std.mem.eql(u8, rem, "lich") and i > 0) {
+            try out.appendSlice(allocator, "lɪç");
+            i += 4;
+            continue;
+        }
+        if (std.mem.eql(u8, rem, "isch") and i > 0) {
+            try out.appendSlice(allocator, "ɪʃ");
+            i += 4;
+            continue;
+        }
+        if (std.mem.eql(u8, rem, "ung") and i > 0) {
+            try out.appendSlice(allocator, "ʊŋ");
+            i += 3;
+            continue;
+        }
 
         // UTF-8 German characters: ä, ö, ü, ß
         if (std.mem.startsWith(u8, rem, "äu") or std.mem.startsWith(u8, rem, "Äu")) {
@@ -51,6 +102,36 @@ pub fn wordToIpa(allocator: std.mem.Allocator, word: []const u8) ![]u8 {
         if (std.mem.startsWith(u8, rem, "ch")) {
             const back_v = (i > 0 and (word[i - 1] == 'a' or word[i - 1] == 'o' or word[i - 1] == 'u'));
             try out.appendSlice(allocator, if (back_v) "x" else "ç");
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "aa")) {
+            try out.appendSlice(allocator, "aː");
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "ee")) {
+            try out.appendSlice(allocator, "eː");
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "oo")) {
+            try out.appendSlice(allocator, "oː");
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "ph")) {
+            try out.appendSlice(allocator, "f");
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "th") or std.mem.startsWith(u8, rem, "dt")) {
+            try out.appendSlice(allocator, "t");
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rem, "ss")) {
+            try out.appendSlice(allocator, "s");
             i += 2;
             continue;
         }
