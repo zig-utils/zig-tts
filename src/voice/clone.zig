@@ -240,7 +240,7 @@ pub fn cloneFromPcm(
 }
 
 /// Clone directly from any encoded audio container supported by `zig-audio`
-/// (WAV, FLAC, AIFF, MP3, OGG/Vorbis).
+/// (WAV, FLAC, AIFF, OGG/Vorbis).
 pub fn cloneFromAudioBytes(
     allocator: std.mem.Allocator,
     bytes: []const u8,
@@ -252,8 +252,6 @@ pub fn cloneFromAudioBytes(
         try audio.flac.decode(allocator, bytes)
     else if (audio.aiff.isAiff(bytes))
         try audio.aiff.decode(allocator, bytes)
-    else if (audio.mp3.isMp3(bytes))
-        try audio.mp3.decode(allocator, bytes)
     else if (audio.ogg.isOgg(bytes))
         try audio.ogg.decode(allocator, bytes)
     else

@@ -545,7 +545,7 @@ fn handleStudioClone(state: *AppState, req: *const http.Request, res: *http.Resp
         .id = "custom.studio_clone",
         .refine_steps = 15,
     }) catch {
-        writeError(res, 400, "Provide a valid WAV, FLAC, MP3, OGG, or AIFF recording (>= 1s of speech)");
+        writeError(res, 400, "Provide a valid WAV, FLAC, OGG, or AIFF recording (>= 1s of speech)");
         return;
     };
     defer cloned.voice.deinit(state.allocator);
