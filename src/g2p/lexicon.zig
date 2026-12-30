@@ -649,6 +649,7 @@ pub const Lexicon = struct {
     de: std.StringHashMap([]u8),
     fr: std.StringHashMap([]u8),
     zlex_bytes: ?[]const u8 = null,
+    zlex_locale: Locale = .en,
     zlex_owned: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) Lexicon {
@@ -709,6 +710,21 @@ pub const Lexicon = struct {
         try m.put(lower, val);
     }
 
+    pub fn remove(self: *Lexicon, locale: Locale, word: []const u8) bool {
+        const lower = asciiLowerAlloc(self.allocator, word) catch return false;
+        defer self.allocator.free(lower);
+        if (self.mapFor(locale).fetchRemove(lower)) |old| {
+            self.allocator.free(@constCast(old.key));
+            self.allocator.free(old.value);
+            return true;
+        }
+        return false;
+    }
+
+    pub fn count(self: *const Lexicon, locale: Locale) usize {
+        return self.mapForConst(locale).count();
+    }
+
     /// Load either flat `{ "word": "ipa" }` (for `default_locale`) or nested
     /// `{ "en": { ... }, "de": { ... }, "fr": { ... } }` JSON lexicon.
     pub fn loadJson(self: *Lexicon, json_bytes: []const u8, default_locale: Locale) !void {
@@ -740,14 +756,17 @@ pub const Lexicon = struct {
             if (self.zlex_bytes) |old| self.allocator.free(@constCast(old));
         }
         self.zlex_bytes = bytes;
+        self.zlex_locale = ZlexReader.locale(bytes) orelse .en;
         self.zlex_owned = take_ownership;
     }
 
-    /// Lookup order: user/game override -> attached `.zlex` binary dictionary -> embedded core table.
+    /// Lookup order: user/game override -> attached `.zlex` binary dictionary (locale-matched) -> embedded core table.
     pub fn lookup(self: *const Lexicon, locale: Locale, lower_word: []const u8) ?[]const u8 {
         if (self.mapForConst(locale).get(lower_word)) |v| return v;
         if (self.zlex_bytes) |zb| {
-            if (ZlexReader.lookupUnchecked(zb, lower_word)) |v| return v;
+            if (self.zlex_locale == locale) {
+                if (ZlexReader.lookupUnchecked(zb, lower_word)) |v| return v;
+            }
         }
         return lookupCore(locale, lower_word);
     }
@@ -959,6 +978,12 @@ test "ZlexReader build and binary-search lookup round-trip" {
     defer lex.deinit();
     try lex.attachZlex(blob, false);
     try std.testing.expectEqualStrings("ˈzɛfəɹ", lex.lookup(.en, "zephyr").?);
+    // Attached English .zlex must not bleed into German lookups
+    try std.testing.expect(lex.lookup(.de, "zephyr") == null);
+    try lex.put(.en, "mybrand", "maɪˈbɹænd");
+    try std.testing.expectEqual(@as(usize, 1), lex.count(.en));
+    try std.testing.expect(lex.remove(.en, "MyBrand"));
+    try std.testing.expectEqual(@as(usize, 0), lex.count(.en));
 
     // UTF-8 Latin-1 case folding for German/French capitalized words
     const low_de = try asciiLowerAlloc(a, "Über-Öl-Ärger");
