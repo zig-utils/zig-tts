@@ -554,6 +554,39 @@ export fn ztts_voice_style_name_v1(
     return .ok;
 }
 
+export fn ztts_voice_id_v1(voice: ?*const VoiceHandle, out_id: ?*?[*]u8, out_len: ?*usize) Status {
+    const vh = voice orelse return .invalid_argument;
+    const oi = out_id orelse return .invalid_argument;
+    const ol = out_len orelse return .invalid_argument;
+    oi.* = null;
+    ol.* = 0;
+    const dup = cAlloc().dupe(u8, vh.voice.id) catch return .out_of_memory;
+    oi.* = dup.ptr;
+    ol.* = dup.len;
+    return .ok;
+}
+
+export fn ztts_voice_name_v1(voice: ?*const VoiceHandle, out_name: ?*?[*]u8, out_len: ?*usize) Status {
+    const vh = voice orelse return .invalid_argument;
+    const on = out_name orelse return .invalid_argument;
+    const ol = out_len orelse return .invalid_argument;
+    on.* = null;
+    ol.* = 0;
+    const dup = cAlloc().dupe(u8, vh.voice.name) catch return .out_of_memory;
+    on.* = dup.ptr;
+    ol.* = dup.len;
+    return .ok;
+}
+
+export fn ztts_voice_locale_v1(voice: ?*const VoiceHandle) [*:0]const u8 {
+    const vh = voice orelse return "en";
+    return switch (vh.voice.locale) {
+        .en => "en",
+        .de => "de",
+        .fr => "fr",
+    };
+}
+
 export fn ztts_voice_destroy_v1(voice: ?*VoiceHandle) void {
     const vh = voice orelse return;
     vh.voice.deinit(cAlloc());

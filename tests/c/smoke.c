@@ -74,6 +74,17 @@ int main(void) {
   if (ztts_voice_style_name_v1(jupiter, 0, &st_name, &st_len) != ZTTS_OK || !st_name || st_len == 0) return 28;
   ztts_bytes_free_v1(st_name, st_len);
 
+  uint8_t *vid = NULL;
+  size_t vid_len = 0;
+  if (ztts_voice_id_v1(jupiter, &vid, &vid_len) != ZTTS_OK || vid_len != 16 || memcmp(vid, "settlers.jupiter", 16) != 0) return 31;
+  ztts_bytes_free_v1(vid, vid_len);
+
+  uint8_t *vname = NULL;
+  size_t vname_len = 0;
+  if (ztts_voice_name_v1(jupiter, &vname, &vname_len) != ZTTS_OK || vname_len == 0) return 32;
+  ztts_bytes_free_v1(vname, vname_len);
+  if (strcmp(ztts_voice_locale_v1(jupiter), "en") != 0) return 33;
+
   uint8_t *aiff = NULL;
   size_t aiff_len = 0;
   if (ztts_audio_encode_v1(audio, ZTTS_FORMAT_AIFF, &aiff, &aiff_len) != ZTTS_OK || !aiff || aiff_len < 44) return 20;

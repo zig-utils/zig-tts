@@ -166,6 +166,9 @@ ztts_status_t ztts_voice_pack_v1(const ztts_voice_t *voice, uint8_t **out_bytes,
 float ztts_voice_similarity_v1(const ztts_voice_t *voice_a, const ztts_voice_t *voice_b);
 size_t ztts_voice_style_count_v1(const ztts_voice_t *voice);
 ztts_status_t ztts_voice_style_name_v1(const ztts_voice_t *voice, size_t index, uint8_t **out_name, size_t *out_len);
+ztts_status_t ztts_voice_id_v1(const ztts_voice_t *voice, uint8_t **out_id, size_t *out_len);
+ztts_status_t ztts_voice_name_v1(const ztts_voice_t *voice, uint8_t **out_name, size_t *out_len);
+const char *ztts_voice_locale_v1(const ztts_voice_t *voice);
 void ztts_voice_destroy_v1(ztts_voice_t *voice);
 
 ztts_status_t ztts_synthesize_v1(

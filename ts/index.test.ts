@@ -100,9 +100,12 @@ describe('zig-tts Bun FFI', () => {
     expect(srt).toContain('1\n00:00:00,000 -->')
     expect(srt).toContain('Jupiter: Rome endures!')
 
-    // Voice JSON export, style cosine similarity, AIFF export, & audio telemetry
+    // Voice JSON export, metadata getters, style cosine similarity, AIFF export, & audio telemetry
     const recipeJson = JSON.parse(onyx.toJson()) as { id: string }
     expect(recipeJson.id).toBe('commander')
+    expect(onyx.id).toBe('commander')
+    expect(onyx.name.length).toBeGreaterThan(0)
+    expect(onyx.locale).toBe('en')
     expect(onyx.similarityTo(onyx)).toBeCloseTo(1.0, 4)
     expect(Math.abs(onyx.similarityTo(alloy))).toBeLessThan(0.99)
     expect(refAudio.truePeakDb).toBeLessThanOrEqual(-0.9)
