@@ -36,6 +36,12 @@ int main(void) {
   if (ztts_analyze_audio_bytes_v1(wav, wav_len, &wav_stats) != ZTTS_OK || wav_stats.duration_sec <= 0.2) return 29;
   ztts_bytes_free_v1(wav, wav_len);
   if (ztts_engine_has_kokoro_v1(eng) || ztts_engine_has_vits_v1(eng)) return 30;
+  if (ztts_engine_add_lexicon_v1(eng, "en", "Zigtropolis", "z\xc9\xaa\xc9\xa1\xcb\x88t\xc9\xb9\xc9\x91p\xc9\x99l\xc9\xaas") != ZTTS_OK) return 34;
+  uint8_t *lex_ipa = NULL;
+  size_t lex_ipa_len = 0;
+  if (ztts_phonemize_v1(eng, "Zigtropolis", 11, "en", &lex_ipa, &lex_ipa_len) != ZTTS_OK || !lex_ipa) return 35;
+  if (lex_ipa_len < 5 || memcmp(lex_ipa, "z\xc9\xaa\xc9\xa1", 5) != 0) return 36;
+  ztts_bytes_free_v1(lex_ipa, lex_ipa_len);
 
   uint8_t *ipa = NULL;
   size_t ipa_len = 0;

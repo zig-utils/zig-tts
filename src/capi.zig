@@ -180,6 +180,46 @@ export fn ztts_engine_has_vits_v1(engine: ?*const EngineHandle) bool {
     return h.engine.hasVits();
 }
 
+export fn ztts_engine_add_lexicon_v1(
+    engine: ?*EngineHandle,
+    locale: ?[*:0]const u8,
+    word: ?[*:0]const u8,
+    ipa: ?[*:0]const u8,
+) Status {
+    const eh = engine orelse return .invalid_argument;
+    const wp = word orelse return .invalid_argument;
+    const ip = ipa orelse return .invalid_argument;
+    const loc = if (locale) |lp| tts.Locale.parse(std.mem.span(lp)) else tts.Locale.en;
+    const w_s = std.mem.span(wp);
+    const i_s = std.mem.span(ip);
+    if (w_s.len == 0 or i_s.len == 0) return .invalid_argument;
+    eh.engine.addLexiconEntry(loc, w_s, i_s) catch |err| {
+        setLastError(@errorName(err));
+        return .out_of_memory;
+    };
+    return .ok;
+}
+
+export fn ztts_engine_load_lexicon_json_v1(
+    engine: ?*EngineHandle,
+    json_bytes: ?[*]const u8,
+    json_len: usize,
+    default_locale: ?[*:0]const u8,
+) Status {
+    const eh = engine orelse return .invalid_argument;
+    const jp = json_bytes orelse return .invalid_argument;
+    if (json_len == 0) return .invalid_argument;
+    const loc = if (default_locale) |lp| tts.Locale.parse(std.mem.span(lp)) else tts.Locale.en;
+    eh.engine.loadLexiconJson(jp[0..json_len], loc) catch |err| {
+        setLastError(@errorName(err));
+        return switch (err) {
+            error.OutOfMemory => .out_of_memory,
+            else => .invalid_argument,
+        };
+    };
+    return .ok;
+}
+
 export fn ztts_analyze_audio_bytes_v1(
     audio_bytes: ?[*]const u8,
     audio_len: usize,

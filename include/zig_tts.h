@@ -112,6 +112,8 @@ ztts_status_t ztts_analyze_audio_bytes_v1(const uint8_t *audio_bytes, size_t aud
 ztts_status_t ztts_engine_create_v1(const ztts_engine_options_v1 *opts, ztts_engine_t **out);
 bool ztts_engine_has_kokoro_v1(const ztts_engine_t *engine);
 bool ztts_engine_has_vits_v1(const ztts_engine_t *engine);
+ztts_status_t ztts_engine_add_lexicon_v1(ztts_engine_t *engine, const char *locale, const char *word, const char *ipa);
+ztts_status_t ztts_engine_load_lexicon_json_v1(ztts_engine_t *engine, const char *json_bytes, size_t json_len, const char *default_locale);
 void ztts_engine_destroy_v1(ztts_engine_t *engine);
 
 ztts_status_t ztts_voice_load_preset_v1(ztts_engine_t *engine, const char *preset_id, ztts_voice_t **out);

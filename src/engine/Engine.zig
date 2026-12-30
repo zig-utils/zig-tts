@@ -132,6 +132,16 @@ pub const TtsEngine = struct {
         self.vits_model = vm;
     }
 
+    /// Add or override a custom pronunciation entry (`word -> IPA`) in the engine's global lexicon.
+    pub fn addLexiconEntry(self: *TtsEngine, locale: Locale, word: []const u8, ipa: []const u8) !void {
+        try self.global_lexicon.put(locale, word, ipa);
+    }
+
+    /// Merge a JSON lexicon (`{"word":"ipa"}` or `{"en":{...},"de":{...}}`) into the engine's global lexicon.
+    pub fn loadLexiconJson(self: *TtsEngine, json_bytes: []const u8, default_locale: Locale) !void {
+        try self.global_lexicon.loadJson(json_bytes, default_locale);
+    }
+
     /// Resolve a voice by built-in preset ID (e.g. `"settlers.jupiter"`, `"narrator"`).
     pub fn loadPresetVoice(self: *const TtsEngine, id: []const u8) !Voice {
         return (try presets.loadBuiltin(self.allocator, id)) orelse error.VoiceNotFound;

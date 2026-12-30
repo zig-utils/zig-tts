@@ -54,6 +54,8 @@ const symbols = {
   ztts_engine_create_v1: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_engine_has_kokoro_v1: { args: [FFIType.ptr], returns: FFIType.bool },
   ztts_engine_has_vits_v1: { args: [FFIType.ptr], returns: FFIType.bool },
+  ztts_engine_add_lexicon_v1: { args: [FFIType.ptr, FFIType.cstring, FFIType.cstring, FFIType.cstring], returns: FFIType.i32 },
+  ztts_engine_load_lexicon_json_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.cstring], returns: FFIType.i32 },
   ztts_engine_destroy_v1: { args: [FFIType.ptr], returns: FFIType.void },
   ztts_voice_load_preset_v1: { args: [FFIType.ptr, FFIType.cstring, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_load_bytes_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
@@ -462,6 +464,26 @@ export class TtsEngine {
   }
   get hasVits(): boolean {
     return lib.symbols.ztts_engine_has_vits_v1(this.#handle)
+  }
+  addPronunciation(word: string, ipa: string, locale: 'en' | 'de' | 'fr' = 'en'): void {
+    const rc = lib.symbols.ztts_engine_add_lexicon_v1(
+      this.#handle,
+      Buffer.from(`${locale}\0`),
+      Buffer.from(`${word}\0`),
+      Buffer.from(`${ipa}\0`),
+    )
+    if (rc !== 0) throw new TtsError(rc, lastError())
+  }
+  loadLexiconJson(json: string | Record<string, unknown>, defaultLocale: 'en' | 'de' | 'fr' = 'en'): void {
+    const raw = typeof json === 'string' ? json : JSON.stringify(json)
+    const bytes = new TextEncoder().encode(raw)
+    const rc = lib.symbols.ztts_engine_load_lexicon_json_v1(
+      this.#handle,
+      ptr(bytes),
+      bytes.length,
+      Buffer.from(`${defaultLocale}\0`),
+    )
+    if (rc !== 0) throw new TtsError(rc, lastError())
   }
   loadPreset(id: string): Voice {
     const rc = lib.symbols.ztts_voice_load_preset_v1(this.#handle, Buffer.from(`${id}\0`), ptr(outPtr))

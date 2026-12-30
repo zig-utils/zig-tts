@@ -73,7 +73,12 @@ describe('zig-tts Bun FFI', () => {
     using clonedAud = engine.synthesize(cloned, 'Orders received!')
     expect(clonedAud.samples().length).toBeGreaterThan(3000)
 
-    // Multilingual G2P phonemization
+    // Multilingual G2P phonemization + runtime custom lexicon overrides
+    engine.addPronunciation('Zigtropolis', 'zɪɡˈtɹɑpəlɪs', 'en')
+    engine.loadLexiconJson({ en: { Hyperzig: 'ˈhaɪpəɹzɪɡ' } }, 'en')
+    expect(engine.phonemize('Zigtropolis Hyperzig', 'en')).toContain('zɪɡˈtɹɑpəlɪs')
+    expect(engine.phonemize('Hyperzig', 'en')).toContain('ˈhaɪpəɹzɪɡ')
+
     const ipaEn = engine.phonemize("We've won $100!", 'en')
     const ipaDe = engine.phonemize('Guten Tag, Siedler!', 'de')
     const ipaFr = engine.phonemize('Bonjour le monde!', 'fr')
