@@ -461,8 +461,10 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
                         continue;
                     }
                 }
-                // Decimal (`3.14`)
-                if (j + 1 < input.len and input[j] == '.' and std.ascii.isDigit(input[j + 1])) {
+                // Decimal (`3.14` in all locales, or `3,14` / `12,5` in DE/FR) with trailing `%` or unit suffix
+                const is_dec_sep = (j + 1 < input.len and std.ascii.isDigit(input[j + 1]) and
+                    (input[j] == '.' or (locale != .en and input[j] == ',')));
+                if (is_dec_sep) {
                     try appendNumber(&out, allocator, whole, locale);
                     try out.appendSlice(allocator, switch (locale) {
                         .en => " point",
@@ -474,8 +476,43 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
                         try out.append(allocator, ' ');
                         try appendNumber(&out, allocator, input[j] - '0', locale);
                     }
+                    if (j < input.len and input[j] == '%') {
+                        try out.appendSlice(allocator, switch (locale) {
+                            .en => " percent",
+                            .de => " Prozent",
+                            .fr => " pour cent",
+                        });
+                        j += 1;
+                    } else if (matchUnitSuffix(input[j..], false, locale)) |u| {
+                        try out.append(allocator, ' ');
+                        try out.appendSlice(allocator, u.expanded);
+                        j += u.consumed;
+                    }
                     i = j;
                     continue;
+                }
+                // French ordinals (`1er`, `1re`, `1ère`, `2e`, `3e`, `2ème`)
+                if (locale == .fr and !had_comma and whole >= 1 and whole <= 100 and j < input.len) {
+                    if (whole == 1 and std.mem.startsWith(u8, input[j..], "er") and (j + 2 == input.len or !std.ascii.isAlphabetic(input[j + 2]))) {
+                        try out.appendSlice(allocator, "premier");
+                        i = j + 2;
+                        continue;
+                    }
+                    if (whole == 1 and std.mem.startsWith(u8, input[j..], "ère") and (j + 4 == input.len or !std.ascii.isAlphabetic(input[j + 4]))) {
+                        try out.appendSlice(allocator, "première");
+                        i = j + 4;
+                        continue;
+                    }
+                    if (whole >= 2 and std.mem.startsWith(u8, input[j..], "ème") and (j + 4 == input.len or !std.ascii.isAlphabetic(input[j + 4]))) {
+                        try appendOrdinalFr(&out, allocator, whole);
+                        i = j + 4;
+                        continue;
+                    }
+                    if (whole >= 2 and input[j] == 'e' and (j + 1 == input.len or !std.ascii.isAlphabetic(input[j + 1]))) {
+                        try appendOrdinalFr(&out, allocator, whole);
+                        i = j + 1;
+                        continue;
+                    }
                 }
                 // English ordinal (`1st`, `2nd`, `3rd`, `4th`, `21st`)
                 if (locale == .en and j + 2 <= input.len) {
@@ -596,6 +633,12 @@ fn matchAbbrev(s: []const u8, locale: Locale) ?AbbrevMatch {
         .{ .k = "Lt.", .v = "Lieutenant" },
         .{ .k = "Sgt.", .v = "Sergeant" },
         .{ .k = "St.", .v = "Saint" },
+        .{ .k = "Jr.", .v = "Junior" },
+        .{ .k = "Sr.", .v = "Senior" },
+        .{ .k = "Gov.", .v = "Governor" },
+        .{ .k = "Dept.", .v = "Department" },
+        .{ .k = "Approx.", .v = "approximately" },
+        .{ .k = "approx.", .v = "approximately" },
         .{ .k = "vs.", .v = "versus" },
         .{ .k = "etc.", .v = "et cetera" },
         .{ .k = "e.g.", .v = "for example" },
@@ -605,10 +648,14 @@ fn matchAbbrev(s: []const u8, locale: Locale) ?AbbrevMatch {
         .{ .k = "z.B.", .v = "zum Beispiel" },
         .{ .k = "bzw.", .v = "beziehungsweise" },
         .{ .k = "usw.", .v = "und so weiter" },
+        .{ .k = "ca.", .v = "zirka" },
+        .{ .k = "Prof.", .v = "Professor" },
         .{ .k = "Dr.", .v = "Doktor" },
     };
     const fr_table = [_]KV{
         .{ .k = "Mme.", .v = "Madame" },
+        .{ .k = "Mlle.", .v = "Mademoiselle" },
+        .{ .k = "MM.", .v = "Messieurs" },
         .{ .k = "M.", .v = "Monsieur" },
         .{ .k = "Dr.", .v = "Docteur" },
         .{ .k = "etc.", .v = "et cetera" },
@@ -1132,6 +1179,34 @@ fn matchUnitSuffix(s: []const u8, singular: bool, locale: Locale) ?AbbrevMatch {
     return null;
 }
 
+fn appendOrdinalFr(out: *std.ArrayList(u8), allocator: std.mem.Allocator, n: u64) !void {
+    const special: ?[]const u8 = switch (n) {
+        2 => "deuxième",
+        3 => "troisième",
+        4 => "quatrième",
+        5 => "cinquième",
+        6 => "sixième",
+        7 => "septième",
+        8 => "huitième",
+        9 => "neuvième",
+        10 => "dixième",
+        else => null,
+    };
+    if (special) |sp| {
+        try out.appendSlice(allocator, sp);
+        return;
+    }
+    var tmp: std.ArrayList(u8) = .empty;
+    defer tmp.deinit(allocator);
+    try appendNumberFr(&tmp, allocator, n);
+    if (tmp.items.len > 0 and tmp.items[tmp.items.len - 1] == 'e') {
+        try out.appendSlice(allocator, tmp.items[0 .. tmp.items.len - 1]);
+    } else {
+        try out.appendSlice(allocator, tmp.items);
+    }
+    try out.appendSlice(allocator, "ième");
+}
+
 fn isCommonTld(tld: []const u8) bool {
     const tlds = [_][]const u8{
         "com", "org", "net", "dev", "io", "ai", "app", "gov", "edu", "co", "de", "fr", "uk", "eu", "gg", "sh", "me", "tv",
@@ -1164,4 +1239,20 @@ test "normalizeText handles currency scales, DE/FR times, math symbols, emails, 
     try std.testing.expect(std.mem.indexOf(u8, s4, "example dot org") != null);
     try std.testing.expect(std.mem.indexOf(u8, s4, "plus or minus") != null);
     try std.testing.expect(std.mem.indexOf(u8, s4, "times") != null);
+
+    const s5 = try normalizeText(a, "Rate is 3.5% over 2.5km at 98.6°F.", .en);
+    defer a.free(s5);
+    try std.testing.expect(std.mem.indexOf(u8, s5, "three point five percent") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s5, "two point five kilometers") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s5, "degrees Fahrenheit") != null);
+
+    const s6 = try normalizeText(a, "Temperatur 12,5°C und 3,5%.", .de);
+    defer a.free(s6);
+    try std.testing.expect(std.mem.indexOf(u8, s6, "zwölf Komma fünf Grad Celsius") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s6, "drei Komma fünf Prozent") != null);
+
+    const s7 = try normalizeText(a, "Le 1er et le 3e régiment.", .fr);
+    defer a.free(s7);
+    try std.testing.expect(std.mem.indexOf(u8, s7, "premier") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s7, "troisième") != null);
 }
