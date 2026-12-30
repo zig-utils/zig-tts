@@ -242,9 +242,9 @@ fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, re
 }
 
 fn handleListVoices(req: *const http.Request, res: *http.Response) void {
-    const pack_filter = queryParam(req.target, "pack");
-    const locale_filter = queryParam(req.target, "locale");
-    const q_filter = queryParam(req.target, "q");
+    const pack_filter = if (queryParam(req.target, "pack")) |pf| percentDecodeAlloc(res.gpa, pf) catch pf else null;
+    const locale_filter = if (queryParam(req.target, "locale")) |lf| percentDecodeAlloc(res.gpa, lf) catch lf else null;
+    const q_filter = if (queryParam(req.target, "q")) |qf| percentDecodeAlloc(res.gpa, qf) catch qf else null;
 
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(res.gpa);
@@ -300,7 +300,8 @@ fn resolveVoiceSpec(state: *AppState, voice_spec: []const u8) !tts.Voice {
             const trimmed = std.mem.trim(u8, part, " \t");
             if (trimmed.len == 0) continue;
             if (std.mem.indexOfScalar(u8, trimmed, ':')) |col| {
-                const w = std.fmt.parseFloat(f32, trimmed[col + 1 ..]) catch 1.0;
+                const raw_w = std.fmt.parseFloat(f32, trimmed[col + 1 ..]) catch 1.0;
+                const w = if (std.math.isFinite(raw_w) and raw_w >= 0.0) std.math.clamp(raw_w, 0.0, 100.0) else 1.0;
                 comps[count] = .{ .voice_id = trimmed[0..col], .weight = w };
             } else {
                 comps[count] = .{ .voice_id = trimmed, .weight = 1.0 };
@@ -334,28 +335,30 @@ fn handlePhonemize(state: *AppState, req: *const http.Request, res: *http.Respon
         return;
     }
     const loc = if (obj.get("locale")) |lv| (if (lv == .string) tts.Locale.parse(lv.string) else tts.Locale.en) else tts.Locale.en;
+    const strict_markup = if (obj.get("strict_markup")) |sv| (sv == .bool and sv.bool) else false;
     var g2p = tts.g2p.frontend.phonemize(state.allocator, text_v.string, .{
         .locale = loc,
+        .strict_markup = strict_markup,
         .secondary_lexicon = &state.engine.global_lexicon,
     }) catch {
-        writeError(res, 500, "Phonemization failed");
+        writeError(res, 400, "Phonemization failed");
         return;
     };
     defer g2p.deinit(state.allocator);
+
+    const stripped = tts.g2p.markup.stripMarkup(state.allocator, text_v.string) catch null;
+    defer if (stripped) |s| state.allocator.free(s);
 
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(res.gpa);
     out.appendSlice(res.gpa, "{\"locale\":\"") catch return;
     out.appendSlice(res.gpa, loc.code()) catch return;
     out.appendSlice(res.gpa, "\",\"ipa\":\"") catch return;
-    for (g2p.full_ipa) |c| switch (c) {
-        '"' => out.appendSlice(res.gpa, "\\\"") catch return,
-        '\\' => out.appendSlice(res.gpa, "\\\\") catch return,
-        '\n' => out.appendSlice(res.gpa, "\\n") catch return,
-        '\r' => out.appendSlice(res.gpa, "\\r") catch return,
-        '\t' => out.appendSlice(res.gpa, "\\t") catch return,
-        else => out.append(res.gpa, c) catch return,
-    };
+    appendJsonEscaped(&out, res.gpa, g2p.full_ipa);
+    if (stripped) |st| {
+        out.appendSlice(res.gpa, "\",\"stripped\":\"") catch return;
+        appendJsonEscaped(&out, res.gpa, st);
+    }
     const tail = std.fmt.allocPrint(res.gpa, "\",\"segments\":{d}}}\n", .{g2p.segments.len}) catch return;
     out.appendSlice(res.gpa, tail) catch return;
     res.status = 200;
@@ -398,23 +401,34 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
     const sample_rate: u32 = if (obj.get("sample_rate")) |srv| (if (srv == .integer and srv.integer >= 8000 and srv.integer <= 192000) @intCast(srv.integer) else 0) else 0;
     const seed: u64 = if (obj.get("seed")) |sv| (if (sv == .integer and sv.integer > 0) @intCast(sv.integer) else 1) else 1;
     const apply_fx: bool = if (obj.get("apply_fx")) |fv| (if (fv == .bool) fv.bool else true) else true;
-    var speed: f32 = if (obj.get("speed")) |sv| switch (sv) {
+    const strict_markup: bool = if (obj.get("strict_markup")) |sv| (sv == .bool and sv.bool) else false;
+    const raw_speed: f32 = if (obj.get("speed")) |sv| switch (sv) {
         .float => |f| @floatCast(f),
         .integer => |n| @floatFromInt(n),
         else => 0.0,
     } else 0.0;
+    var speed: f32 = if (std.math.isFinite(raw_speed) and raw_speed > 0.0) std.math.clamp(raw_speed, 0.4, 2.5) else 0.0;
     var style: ?[]const u8 = if (obj.get("style")) |sv| (if (sv == .string) sv.string else null) else null;
-    var pitch_st: f32 = if (obj.get("pitch_semitones")) |pv| switch (pv) {
+    const raw_pitch: f32 = if (obj.get("pitch_semitones")) |pv| switch (pv) {
         .float => |f| @floatCast(f),
         .integer => |n| @floatFromInt(n),
         else => 0.0,
     } else 0.0;
+    var pitch_st: f32 = if (std.math.isFinite(raw_pitch)) std.math.clamp(raw_pitch, -12.0, 12.0) else 0.0;
+    const pause_scale_opt: ?f32 = if (obj.get("pause_scale")) |pv| blk: {
+        const raw: f32 = switch (pv) {
+            .float => |f| @floatCast(f),
+            .integer => |n| @floatFromInt(n),
+            else => break :blk null,
+        };
+        break :blk if (std.math.isFinite(raw)) std.math.clamp(raw, 0.25, 4.0) else null;
+    } else null;
     if (obj.get("instructions")) |iv| {
         if (iv == .string and iv.string.len > 0) {
             const parsed_inst = parseInstructions(iv.string);
             if (style == null) style = parsed_inst.style;
             if (speed == 0.0 and parsed_inst.speed > 0.0) speed = parsed_inst.speed;
-            pitch_st += parsed_inst.pitch_st;
+            pitch_st = std.math.clamp(pitch_st + parsed_inst.pitch_st, -12.0, 12.0);
         }
     }
     const want_stream = if (obj.get("stream")) |sv| (sv == .bool and sv.bool) else false;
@@ -424,6 +438,7 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
         return;
     };
     defer v.deinit(state.allocator);
+    if (pause_scale_opt) |ps| v.prosody.pause_scale = ps;
 
     const synth_opts = tts.SynthOptions{
         .engine = eng_pref,
@@ -434,6 +449,7 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
         .sample_rate = sample_rate,
         .seed = seed,
         .apply_fx = apply_fx,
+        .strict_markup = strict_markup,
     };
 
     if (want_stream) {
@@ -463,7 +479,17 @@ fn handleOpenAiSpeech(state: *AppState, req: *const http.Request, res: *http.Res
             return;
         };
         defer state.allocator.free(encoded);
+        const st_stream = tts.fx.master.analyzePcm(sc.pcm.items, sc.sample_rate);
         if (std.fmt.allocPrint(res.gpa, "X-TTS-Stream-Clauses: {d}", .{sc.clauses})) |hdr| {
+            res.addHeader(hdr) catch {};
+        } else |_| {}
+        if (std.fmt.allocPrint(res.gpa, "X-TTS-Sample-Rate: {d}", .{sc.sample_rate})) |hdr| {
+            res.addHeader(hdr) catch {};
+        } else |_| {}
+        if (std.fmt.allocPrint(res.gpa, "X-TTS-Duration-Sec: {d:.3}", .{st_stream.duration_sec})) |hdr| {
+            res.addHeader(hdr) catch {};
+        } else |_| {}
+        if (std.fmt.allocPrint(res.gpa, "X-TTS-RMS-dB: {d:.1}", .{st_stream.rms_db})) |hdr| {
             res.addHeader(hdr) catch {};
         } else |_| {}
         res.status = 200;
@@ -1077,6 +1103,46 @@ pub fn sanitizeFilename(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
     return out.toOwnedSlice(allocator);
 }
 
+pub fn percentDecodeAlloc(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    var i: usize = 0;
+    while (i < raw.len) {
+        if (raw[i] == '+') {
+            try out.append(allocator, ' ');
+            i += 1;
+        } else if (raw[i] == '%' and i + 2 < raw.len) {
+            const hi = std.fmt.charToDigit(raw[i + 1], 16) catch {
+                try out.append(allocator, raw[i]);
+                i += 1;
+                continue;
+            };
+            const lo = std.fmt.charToDigit(raw[i + 2], 16) catch {
+                try out.append(allocator, raw[i]);
+                i += 1;
+                continue;
+            };
+            try out.append(allocator, (hi << 4) | lo);
+            i += 3;
+        } else {
+            try out.append(allocator, raw[i]);
+            i += 1;
+        }
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+fn appendJsonEscaped(out: *std.ArrayList(u8), allocator: std.mem.Allocator, s: []const u8) void {
+    for (s) |c| switch (c) {
+        '"' => out.appendSlice(allocator, "\\\"") catch return,
+        '\\' => out.appendSlice(allocator, "\\\\") catch return,
+        '\n' => out.appendSlice(allocator, "\\n") catch return,
+        '\r' => out.appendSlice(allocator, "\\r") catch return,
+        '\t' => out.appendSlice(allocator, "\\t") catch return,
+        else => out.append(allocator, c) catch return,
+    };
+}
+
 pub fn queryParam(target: []const u8, key: []const u8) ?[]const u8 {
     const q_pos = std.mem.indexOfScalar(u8, target, '?') orelse return null;
     var it = std.mem.splitScalar(u8, target[q_pos + 1 ..], '&');
@@ -1144,6 +1210,10 @@ test "parseHostIpv4, header sanitization, query params, and instructions" {
 
     try std.testing.expectEqualStrings("srt", queryParam("/api/dialogue?format=srt&foo=1", "format").?);
     try std.testing.expect(queryParam("/api/voices", "pack") == null);
+
+    const decoded = try percentDecodeAlloc(a, "dark+villain%20%26%20hero");
+    defer a.free(decoded);
+    try std.testing.expectEqualStrings("dark villain & hero", decoded);
 
     const inst = parseInstructions("Speak in a slow, deep, solemn tone");
     try std.testing.expectEqualStrings("solemn", inst.style.?);
