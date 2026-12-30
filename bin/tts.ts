@@ -27,7 +27,7 @@ const candidates = [
 
 const bin = candidates.find(p => existsSync(p))
 if (!bin) {
-  console.error(`zig-tts: no native \`${binName}\` binary found for ${platform()}-${arch()}.`)
+  console.error(`zig-tts: no native \`${binName}\` binary found for ${platform()}-${arch()}. Run \`zig build -Doptimize=fast\`.`)
   process.exit(1)
 }
 
@@ -36,4 +36,7 @@ const proc = Bun.spawn([bin, ...process.argv.slice(2)], {
   stdout: 'inherit',
   stderr: 'inherit',
 })
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(sig, () => proc.kill(sig))
+}
 process.exit(await proc.exited)
