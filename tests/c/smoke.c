@@ -30,7 +30,12 @@ int main(void) {
   size_t wav_len = 0;
   if (ztts_audio_encode_v1(audio, ZTTS_FORMAT_WAV_S16, &wav, &wav_len) != ZTTS_OK || wav_len < 44) return 7;
   if (memcmp(wav, "RIFF", 4) != 0) return 8;
+  ztts_audio_stats_v1 wav_stats;
+  memset(&wav_stats, 0, sizeof wav_stats);
+  wav_stats.size = sizeof wav_stats;
+  if (ztts_analyze_audio_bytes_v1(wav, wav_len, &wav_stats) != ZTTS_OK || wav_stats.duration_sec <= 0.2) return 29;
   ztts_bytes_free_v1(wav, wav_len);
+  if (ztts_engine_has_kokoro_v1(eng) || ztts_engine_has_vits_v1(eng)) return 30;
 
   uint8_t *ipa = NULL;
   size_t ipa_len = 0;

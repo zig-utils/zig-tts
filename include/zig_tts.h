@@ -107,8 +107,11 @@ const char *ztts_preset_id_v1(size_t index);
 const char *ztts_resolve_alias_v1(const char *voice_id);
 ztts_status_t ztts_strip_markup_v1(const char *text, size_t text_len, uint8_t **out_clean, size_t *out_len);
 ztts_status_t ztts_analyze_pcm_v1(const float *pcm, size_t sample_count, uint32_t sample_rate, ztts_audio_stats_v1 *out_stats);
+ztts_status_t ztts_analyze_audio_bytes_v1(const uint8_t *audio_bytes, size_t audio_len, ztts_audio_stats_v1 *out_stats);
 
 ztts_status_t ztts_engine_create_v1(const ztts_engine_options_v1 *opts, ztts_engine_t **out);
+bool ztts_engine_has_kokoro_v1(const ztts_engine_t *engine);
+bool ztts_engine_has_vits_v1(const ztts_engine_t *engine);
 void ztts_engine_destroy_v1(ztts_engine_t *engine);
 
 ztts_status_t ztts_voice_load_preset_v1(ztts_engine_t *engine, const char *preset_id, ztts_voice_t **out);

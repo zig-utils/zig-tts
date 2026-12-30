@@ -50,7 +50,10 @@ const symbols = {
   ztts_resolve_alias_v1: { args: [FFIType.cstring], returns: FFIType.ptr },
   ztts_strip_markup_v1: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_analyze_pcm_v1: { args: [FFIType.ptr, FFIType.u64, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
+  ztts_analyze_audio_bytes_v1: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
   ztts_engine_create_v1: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+  ztts_engine_has_kokoro_v1: { args: [FFIType.ptr], returns: FFIType.bool },
+  ztts_engine_has_vits_v1: { args: [FFIType.ptr], returns: FFIType.bool },
   ztts_engine_destroy_v1: { args: [FFIType.ptr], returns: FFIType.void },
   ztts_voice_load_preset_v1: { args: [FFIType.ptr, FFIType.cstring, FFIType.ptr], returns: FFIType.i32 },
   ztts_voice_load_bytes_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
@@ -245,6 +248,21 @@ export function analyzePcm(samples: Float32Array, sampleRate: number): AudioStat
   }
 }
 
+export function analyzeAudioBytes(audioBytes: Uint8Array): AudioStats {
+  const buf = new ArrayBuffer(32)
+  const dv = new DataView(buf)
+  dv.setUint32(0, 32, true)
+  const rc = lib.symbols.ztts_analyze_audio_bytes_v1(ptr(audioBytes), audioBytes.length, ptr(buf))
+  if (rc !== 0) throw new TtsError(rc, lastError())
+  return {
+    rmsDb: dv.getFloat32(4, true),
+    peakDb: dv.getFloat32(8, true),
+    silenceRatio: dv.getFloat32(12, true),
+    durationSeconds: dv.getFloat64(16, true),
+    clippedSamples: Number(dv.getBigUint64(24, true)),
+  }
+}
+
 function encodeSynthOptions(opts?: SynthOptions): { buf: ArrayBuffer, keep: Uint8Array[] } | null {
   if (!opts) return null
   // Layout of ztts_synth_options_v1 (56 bytes on 64-bit)
@@ -412,6 +430,12 @@ export class TtsEngine {
   }
   listPresets(): string[] {
     return listPresets()
+  }
+  get hasKokoro(): boolean {
+    return lib.symbols.ztts_engine_has_kokoro_v1(this.#handle)
+  }
+  get hasVits(): boolean {
+    return lib.symbols.ztts_engine_has_vits_v1(this.#handle)
   }
   loadPreset(id: string): Voice {
     const rc = lib.symbols.ztts_voice_load_preset_v1(this.#handle, Buffer.from(`${id}\0`), ptr(outPtr))

@@ -170,6 +170,46 @@ export fn ztts_engine_destroy_v1(engine: ?*EngineHandle) void {
     cAlloc().destroy(h);
 }
 
+export fn ztts_engine_has_kokoro_v1(engine: ?*const EngineHandle) bool {
+    const h = engine orelse return false;
+    return h.engine.hasKokoro();
+}
+
+export fn ztts_engine_has_vits_v1(engine: ?*const EngineHandle) bool {
+    const h = engine orelse return false;
+    return h.engine.hasVits();
+}
+
+export fn ztts_analyze_audio_bytes_v1(
+    audio_bytes: ?[*]const u8,
+    audio_len: usize,
+    out_stats: ?*AudioStats,
+) Status {
+    const ap = audio_bytes orelse return .invalid_argument;
+    const os = out_stats orelse return .invalid_argument;
+    if (audio_len == 0) return .invalid_argument;
+    if (os.size != 0 and os.size < @sizeOf(AudioStats)) return .invalid_argument;
+    var dec = tts.fx.master.decodeAudioBytes(cAlloc(), ap[0..audio_len]) catch |err| {
+        setLastError(@errorName(err));
+        return switch (err) {
+            error.UnsupportedFormat => .unsupported,
+            error.OutOfMemory => .out_of_memory,
+            else => .invalid_audio,
+        };
+    };
+    defer dec.deinit(cAlloc());
+    const st = tts.fx.master.analyzePcm(dec.mono_pcm, dec.sample_rate);
+    os.* = .{
+        .size = @sizeOf(AudioStats),
+        .rms_db = st.rms_db,
+        .peak_db = st.peak_db,
+        .silence_ratio = st.silence_ratio,
+        .duration_sec = st.duration_sec,
+        .clipped_samples = st.clipped_samples,
+    };
+    return .ok;
+}
+
 export fn ztts_voice_load_preset_v1(engine: ?*EngineHandle, preset_id: ?[*:0]const u8, out: ?*?*VoiceHandle) Status {
     const eh = engine orelse return .invalid_argument;
     const pid = preset_id orelse return .invalid_argument;
