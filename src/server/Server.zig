@@ -75,7 +75,7 @@ fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, re
     res.addHeader("Access-Control-Allow-Origin: *") catch {};
     res.addHeader("Access-Control-Allow-Methods: GET, POST, OPTIONS") catch {};
     res.addHeader("Access-Control-Allow-Headers: Content-Type, Authorization") catch {};
-    res.addHeader("Access-Control-Expose-Headers: X-TTS-LUFS, X-TTS-IPA, X-TTS-RTF, X-TTS-True-Peak-dB, X-TTS-Engine, X-TTS-Sample-Rate, X-TTS-Stream-Clauses, X-TTS-Dialogue-Turns, X-TTS-Clone-F0, X-TTS-Clone-Duration, Content-Disposition") catch {};
+    res.addHeader("Access-Control-Expose-Headers: X-TTS-LUFS, X-TTS-RMS-dB, X-TTS-Duration-Sec, X-TTS-Channels, X-TTS-IPA, X-TTS-RTF, X-TTS-True-Peak-dB, X-TTS-Engine, X-TTS-Sample-Rate, X-TTS-Stream-Clauses, X-TTS-Dialogue-Turns, X-TTS-Clone-F0, X-TTS-Clone-Duration, Content-Disposition") catch {};
 
     if (req.method == .OPTIONS) {
         res.status = 204;
@@ -84,9 +84,14 @@ fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, re
 
     if (std.mem.eql(u8, path, "/health")) {
         if (req.method != .GET) return writeMethodNotAllowed(res, "GET, OPTIONS");
+        const body = std.fmt.allocPrint(res.gpa, "{{\"status\":\"ok\",\"service\":\"zig-tts\",\"version\":\"{f}\",\"backends\":{{\"kokoro\":{},\"vits\":{},\"formant\":true}}}}\n", .{
+            tts.version,
+            state.engine.hasKokoro(),
+            state.engine.hasVits(),
+        }) catch return;
         res.status = 200;
         res.content_type = "application/json; charset=utf-8";
-        res.writeBody("{\"status\":\"ok\",\"service\":\"zig-tts\"}\n") catch {};
+        res.writeBody(body) catch {};
         return;
     }
 
@@ -338,9 +343,22 @@ fn handlePhonemize(state: *AppState, req: *const http.Request, res: *http.Respon
     }
     const loc = if (obj.get("locale")) |lv| (if (lv == .string) tts.Locale.parse(lv.string) else tts.Locale.en) else tts.Locale.en;
     const strict_markup = if (obj.get("strict_markup")) |sv| (sv == .bool and sv.bool) else false;
+    var req_lex: ?tts.g2p.lexicon.Lexicon = null;
+    defer if (req_lex) |*rl| rl.deinit();
+    if (obj.get("lexicon")) |lxv| {
+        if (lxv == .object) {
+            if (std.json.Stringify.valueAlloc(res.gpa, lxv, .{})) |lx_json| {
+                defer res.gpa.free(lx_json);
+                var rl = tts.g2p.lexicon.Lexicon.init(state.allocator);
+                rl.loadJson(lx_json, loc) catch {};
+                req_lex = rl;
+            } else |_| {}
+        }
+    }
     var g2p = tts.g2p.frontend.phonemize(state.allocator, text_v.string, .{
         .locale = loc,
         .strict_markup = strict_markup,
+        .lexicon = if (req_lex) |*rl| rl else null,
         .secondary_lexicon = &state.engine.global_lexicon,
     }) catch {
         writeError(res, 400, "Phonemization failed");
