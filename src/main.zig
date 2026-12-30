@@ -134,6 +134,8 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     var voice_id: []const u8 = "narrator";
     var out_path: []const u8 = "speech.wav";
     var fmt_str: ?[]const u8 = null;
+    var vtt_path: ?[]const u8 = null;
+    var srt_path: ?[]const u8 = null;
     var locale_opt: ?tts.Locale = null;
     var style_opt: ?[]const u8 = null;
     var speed: f32 = 0.0;
@@ -161,6 +163,12 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
         } else if ((std.mem.eql(u8, a, "--format") or std.mem.eql(u8, a, "-f")) and i + 1 < args.len) {
             i += 1;
             fmt_str = args[i];
+        } else if (std.mem.eql(u8, a, "--vtt") and i + 1 < args.len) {
+            i += 1;
+            vtt_path = args[i];
+        } else if (std.mem.eql(u8, a, "--srt") and i + 1 < args.len) {
+            i += 1;
+            srt_path = args[i];
         } else if (std.mem.eql(u8, a, "--locale") and i + 1 < args.len) {
             i += 1;
             locale_opt = tts.Locale.parse(args[i]);
@@ -234,6 +242,27 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     const encoded = try res.encode(gpa, fmt);
     defer gpa.free(encoded);
     try writeFileAll(io, out_path, encoded);
+
+    const dur_ms: u32 = @intFromFloat(@as(f64, @floatFromInt(res.samples.len)) * 1000.0 / @as(f64, @floatFromInt(@max(res.sample_rate, 1))));
+    if (vtt_path != null or srt_path != null) {
+        const clean = try tts.g2p.markup.stripMarkup(gpa, input_text);
+        defer gpa.free(clean);
+        const total_s = dur_ms / 1000;
+        const ms = dur_ms % 1000;
+        const hh = total_s / 3600;
+        const mm = (total_s % 3600) / 60;
+        const ss = total_s % 60;
+        if (vtt_path) |vp| {
+            const vtt = try std.fmt.allocPrint(gpa, "WEBVTT\n\n00:00:00.000 --> {d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}\n{s}\n", .{ hh, mm, ss, ms, clean });
+            defer gpa.free(vtt);
+            try writeFileAll(io, vp, vtt);
+        }
+        if (srt_path) |sp| {
+            const srt = try std.fmt.allocPrint(gpa, "1\n00:00:00,000 --> {d:0>2}:{d:0>2}:{d:0>2},{d:0>3}\n{s}\n\n", .{ hh, mm, ss, ms, clean });
+            defer gpa.free(srt);
+            try writeFileAll(io, sp, srt);
+        }
+    }
 
     const dur_s = @as(f64, @floatFromInt(res.samples.len)) / @as(f64, @floatFromInt(res.sample_rate));
     try out.print("wrote {s} ({d} bytes, {d:.2}s, {d} Hz, {d:.1} LUFS, peak={d:.1} dBFS, rtf={d:.3}, engine={s})\nipa: /{s}/\n", .{
@@ -408,7 +437,15 @@ fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
         };
         var res = try engine.synthesize(&v, line, .{});
         defer res.deinit(gpa);
-        const wav = try res.encode(gpa, .wav_s16);
+        const aud_fmt: tts.OutputFormat = if (std.mem.endsWith(u8, out_path, ".flac"))
+            .flac
+        else if (std.mem.endsWith(u8, out_path, ".aiff") or std.mem.endsWith(u8, out_path, ".aif"))
+            .aiff
+        else if (std.mem.endsWith(u8, out_path, ".pcm"))
+            .pcm_s16
+        else
+            .wav_s16;
+        const wav = try res.encode(gpa, aud_fmt);
         defer gpa.free(wav);
         try writeFileAll(io, out_path, wav);
         try out.print("auditioned {s} ({s}) -> {s} ({d} bytes, {d:.1} LUFS)\n", .{ v.name, v.id, out_path, wav.len, res.lufs });
@@ -458,6 +495,14 @@ fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
                     v.styles.len,
                 },
             );
+            if (v.styles.len > 0) {
+                try out.writeAll("style_names:   ");
+                for (v.styles, 0..) |st, si| {
+                    if (si > 0) try out.writeAll(", ");
+                    try out.writeAll(st.name);
+                }
+                try out.writeByte('\n');
+            }
             return;
         }
         const json = try tts.voice.pack.writeVoiceJson(gpa, &v);
@@ -574,6 +619,9 @@ fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
             } else if (std.mem.eql(u8, args[i], "--formant-shift") and i + 1 < args.len) {
                 i += 1;
                 prosody.formant_shift = try std.fmt.parseFloat(f32, args[i]);
+            } else if (std.mem.eql(u8, args[i], "--pause-scale") and i + 1 < args.len) {
+                i += 1;
+                prosody.pause_scale = try std.fmt.parseFloat(f32, args[i]);
             } else if (std.mem.eql(u8, args[i], "--age") and i + 1 < args.len) {
                 i += 1;
                 traits.age = try std.fmt.parseFloat(f32, args[i]);
@@ -618,6 +666,7 @@ fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
         var name: []const u8 = "cloned";
         var out_path: []const u8 = "cloned.zvoice";
         var refine: u32 = 15;
+        var locale: tts.Locale = .en;
         var i: usize = 1;
         while (i < args.len) : (i += 1) {
             if (std.mem.eql(u8, args[i], "--ref") and i + 1 < args.len) {
@@ -632,12 +681,15 @@ fn cmdVoice(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
             } else if (std.mem.eql(u8, args[i], "--refine-steps") and i + 1 < args.len) {
                 i += 1;
                 refine = try std.fmt.parseInt(u32, args[i], 10);
+            } else if (std.mem.eql(u8, args[i], "--locale") and i + 1 < args.len) {
+                i += 1;
+                locale = tts.Locale.parse(args[i]);
             }
         }
         const rp = ref_path orelse return error.MissingReferenceAudio;
         const wav_bytes = try readFileAll(gpa, io, rp);
         defer gpa.free(wav_bytes);
-        var cloned = try tts.voice.clone.cloneFromAudioBytes(gpa, wav_bytes, .{ .name = name, .id = name, .refine_steps = refine });
+        var cloned = try tts.voice.clone.cloneFromAudioBytes(gpa, wav_bytes, .{ .name = name, .id = name, .locale = locale, .refine_steps = refine });
         defer cloned.voice.deinit(gpa);
         const packed_bytes = try tts.voice.pack.writeZvoice(gpa, &cloned.voice);
         defer gpa.free(packed_bytes);
