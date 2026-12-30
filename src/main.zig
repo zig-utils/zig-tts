@@ -147,6 +147,9 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
     var strict_markup: bool = false;
     var show_stats: bool = false;
     var eng_pref: tts.voice.Voice.EnginePreference = .auto;
+    var lexicon_path: ?[]const u8 = null;
+    var kokoro_path: ?[]const u8 = null;
+    var vits_path: ?[]const u8 = null;
     var play_audio: bool = false;
     var stdin_buf: std.ArrayList(u8) = .empty;
     defer stdin_buf.deinit(gpa);
@@ -193,6 +196,15 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
         } else if (std.mem.eql(u8, a, "--engine") and i + 1 < args.len) {
             i += 1;
             eng_pref = tts.voice.Voice.EnginePreference.parse(args[i]);
+        } else if (std.mem.eql(u8, a, "--lexicon") and i + 1 < args.len) {
+            i += 1;
+            lexicon_path = args[i];
+        } else if (std.mem.eql(u8, a, "--kokoro") and i + 1 < args.len) {
+            i += 1;
+            kokoro_path = args[i];
+        } else if (std.mem.eql(u8, a, "--vits") and i + 1 < args.len) {
+            i += 1;
+            vits_path = args[i];
         } else if (std.mem.eql(u8, a, "--no-fx")) {
             apply_fx = false;
         } else if (std.mem.eql(u8, a, "--strict-markup")) {
@@ -222,6 +234,21 @@ fn cmdSpeak(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
 
     var engine = try tts.TtsEngine.init(gpa, .{});
     defer engine.deinit();
+    if (lexicon_path) |lp| {
+        const lbytes = try readFileAll(gpa, io, lp);
+        defer gpa.free(lbytes);
+        try engine.loadLexiconJson(lbytes, locale_opt orelse .en);
+    }
+    if (kokoro_path) |kp| {
+        const kbytes = try readFileAll(gpa, io, kp);
+        defer gpa.free(kbytes);
+        try engine.loadKokoroBytes(kbytes);
+    }
+    if (vits_path) |vp| {
+        const vbytes = try readFileAll(gpa, io, vp);
+        defer gpa.free(vbytes);
+        try engine.loadVitsBytes(vbytes);
+    }
     var v = try loadVoiceAuto(gpa, io, &engine, voice_id);
     defer v.deinit(gpa);
     if (pause_scale_opt) |ps| v.prosody.pause_scale = std.math.clamp(ps, 0.25, 4.0);
@@ -863,6 +890,9 @@ fn cmdDialogue(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []
 fn cmdServe(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []const []const u8, studio: bool, default_port: u16) !void {
     var host_str: []const u8 = "127.0.0.1";
     var port: u16 = default_port;
+    var lexicon_path: ?[]const u8 = null;
+    var kokoro_path: ?[]const u8 = null;
+    var vits_path: ?[]const u8 = null;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--host") and i + 1 < args.len) {
@@ -871,11 +901,35 @@ fn cmdServe(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []con
         } else if (std.mem.eql(u8, args[i], "--port") and i + 1 < args.len) {
             i += 1;
             port = try std.fmt.parseInt(u16, args[i], 10);
+        } else if (std.mem.eql(u8, args[i], "--lexicon") and i + 1 < args.len) {
+            i += 1;
+            lexicon_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--kokoro") and i + 1 < args.len) {
+            i += 1;
+            kokoro_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--vits") and i + 1 < args.len) {
+            i += 1;
+            vits_path = args[i];
         }
     }
 
     var engine = try tts.TtsEngine.init(gpa, .{});
     defer engine.deinit();
+    if (lexicon_path) |lp| {
+        const lbytes = try readFileAll(gpa, io, lp);
+        defer gpa.free(lbytes);
+        try engine.loadLexiconJson(lbytes, .en);
+    }
+    if (kokoro_path) |kp| {
+        const kbytes = try readFileAll(gpa, io, kp);
+        defer gpa.free(kbytes);
+        try engine.loadKokoroBytes(kbytes);
+    }
+    if (vits_path) |vp| {
+        const vbytes = try readFileAll(gpa, io, vp);
+        defer gpa.free(vbytes);
+        try engine.loadVitsBytes(vbytes);
+    }
 
     const ip = try server_mod.parseHostIpv4(host_str);
     var srv = try server_mod.ServerHandle.start(gpa, &engine, .{
@@ -1016,8 +1070,16 @@ fn cmdAnalyze(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []c
     defer dec.deinit(gpa);
     const st = tts.fx.master.analyzePcm(dec.mono_pcm, dec.sample_rate);
     if (as_json) {
-        try out.print("{{\"file\":\"{s}\",\"sample_rate\":{d},\"channels\":{d},\"frames\":{d},\"duration_sec\":{d:.4},\"rms_db\":{d:.2},\"peak_db\":{d:.2},\"clipped_samples\":{d},\"silence_ratio\":{d:.4}}}\n", .{
-            audio_path,
+        try out.writeAll("{\"file\":\"");
+        for (audio_path) |c| switch (c) {
+            '"' => try out.writeAll("\\\""),
+            '\\' => try out.writeAll("\\\\"),
+            '\n' => try out.writeAll("\\n"),
+            '\r' => try out.writeAll("\\r"),
+            '\t' => try out.writeAll("\\t"),
+            else => try out.writeByte(c),
+        };
+        try out.print("\",\"sample_rate\":{d},\"channels\":{d},\"frames\":{d},\"duration_sec\":{d:.4},\"rms_db\":{d:.2},\"peak_db\":{d:.2},\"clipped_samples\":{d},\"silence_ratio\":{d:.4}}}\n", .{
             dec.sample_rate,
             dec.channels,
             dec.mono_pcm.len,
