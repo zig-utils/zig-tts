@@ -136,11 +136,17 @@ describe('zig-tts Bun FFI', () => {
 
     // Empty-input guards, nearest-voice discovery, and use-after-dispose checks
     expect(stripMarkup('')).toBe('')
+    expect(engine.phonemize('')).toBe('')
     expect(analyzePcm(new Float32Array(0), 24000).durationSeconds).toBe(0)
     const nearest = engine.findSimilar(onyx, 3)
     expect(nearest.length).toBe(3)
     expect(nearest[0]!.cosineSimilarity).toBeGreaterThanOrEqual(nearest[1]!.cosineSimilarity)
+    expect(shimmer.isDisposed).toBe(false)
     shimmer.dispose()
+    expect(shimmer.isDisposed).toBe(true)
     expect(() => shimmer.id).toThrow(/disposed/)
+    clonedAud.dispose()
+    expect(clonedAud.isDisposed).toBe(true)
+    expect(() => clonedAud.sampleRate).toThrow(/disposed/)
   })
 })

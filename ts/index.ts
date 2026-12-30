@@ -302,8 +302,8 @@ function encodeSynthOptions(opts?: SynthOptions): { buf: ArrayBuffer, keep: Uint
     keep.push(sb)
     dv.setBigUint64(16, BigInt(ptr(sb)), true)
   }
-  dv.setFloat32(24, opts.speed ?? 0.0, true)
-  dv.setFloat32(28, opts.pitchSemitones ?? 0.0, true)
+  dv.setFloat32(24, opts.speed !== undefined && Number.isFinite(opts.speed) ? opts.speed : 0.0, true)
+  dv.setFloat32(28, opts.pitchSemitones !== undefined && Number.isFinite(opts.pitchSemitones) ? opts.pitchSemitones : 0.0, true)
   dv.setUint32(32, opts.sampleRate ?? 0, true)
   dv.setUint32(36, 0, true)
   dv.setBigUint64(40, BigInt(opts.seed ?? 1), true)
@@ -326,6 +326,9 @@ export class Voice {
     if (!this.#handle) throw new Error('zig-tts: Voice has been disposed')
     return this.#handle
   }
+  get isDisposed(): boolean {
+    return !this.#handle
+  }
   get handle() {
     return this.#ensureOpen()
   }
@@ -339,7 +342,7 @@ export class Voice {
     return str
   }
   get name(): string {
-    const rc = lib.symbols.ztts_voice_name_v1(this.#handle, ptr(outPtr), ptr(outLen))
+    const rc = lib.symbols.ztts_voice_name_v1(this.#ensureOpen(), ptr(outPtr), ptr(outLen))
     if (rc !== 0) throw new TtsError(rc, lastError())
     const p = Number(outPtr[0]!)
     const len = Number(outLen[0]!)
@@ -348,12 +351,12 @@ export class Voice {
     return str
   }
   get locale(): 'en' | 'de' | 'fr' {
-    const p = lib.symbols.ztts_voice_locale_v1(this.#handle)
+    const p = lib.symbols.ztts_voice_locale_v1(this.#ensureOpen())
     const loc = p ? new CString(p).toString() : 'en'
     return loc === 'de' || loc === 'fr' ? loc : 'en'
   }
   pack(): Uint8Array {
-    const rc = lib.symbols.ztts_voice_pack_v1(this.#handle, ptr(outPtr), ptr(outLen))
+    const rc = lib.symbols.ztts_voice_pack_v1(this.#ensureOpen(), ptr(outPtr), ptr(outLen))
     if (rc !== 0) throw new TtsError(rc, lastError())
     const p = Number(outPtr[0]!)
     const len = Number(outLen[0]!)
@@ -362,7 +365,7 @@ export class Voice {
     return copy
   }
   toJson(): string {
-    const rc = lib.symbols.ztts_voice_to_json_v1(this.#handle, ptr(outPtr), ptr(outLen))
+    const rc = lib.symbols.ztts_voice_to_json_v1(this.#ensureOpen(), ptr(outPtr), ptr(outLen))
     if (rc !== 0) throw new TtsError(rc, lastError())
     const p = Number(outPtr[0]!)
     const len = Number(outLen[0]!)
@@ -371,13 +374,14 @@ export class Voice {
     return str
   }
   similarityTo(other: Voice): number {
-    return lib.symbols.ztts_voice_similarity_v1(this.#handle, other.handle)
+    return lib.symbols.ztts_voice_similarity_v1(this.#ensureOpen(), other.handle)
   }
   listStyles(): string[] {
-    const count = Number(lib.symbols.ztts_voice_style_count_v1(this.#handle))
+    const h = this.#ensureOpen()
+    const count = Number(lib.symbols.ztts_voice_style_count_v1(h))
     const out: string[] = []
     for (let i = 0; i < count; i++) {
-      const rc = lib.symbols.ztts_voice_style_name_v1(this.#handle, i, ptr(outPtr), ptr(outLen))
+      const rc = lib.symbols.ztts_voice_style_name_v1(h, i, ptr(outPtr), ptr(outLen))
       if (rc !== 0) throw new TtsError(rc, lastError())
       const p = Number(outPtr[0]!)
       const len = Number(outLen[0]!)
@@ -404,33 +408,40 @@ export class SynthesizedAudio {
   constructor(handle: number | bigint) {
     this.#handle = handle
   }
+  #ensureOpen(): number | bigint {
+    if (!this.#handle) throw new Error('zig-tts: SynthesizedAudio has been disposed')
+    return this.#handle
+  }
+  get isDisposed(): boolean {
+    return !this.#handle
+  }
   get sampleRate(): number {
-    return lib.symbols.ztts_audio_sample_rate_v1(this.#handle)
+    return lib.symbols.ztts_audio_sample_rate_v1(this.#ensureOpen())
   }
   get lufs(): number {
-    return lib.symbols.ztts_audio_lufs_v1(this.#handle)
+    return lib.symbols.ztts_audio_lufs_v1(this.#ensureOpen())
   }
   get truePeakDb(): number {
-    return lib.symbols.ztts_audio_true_peak_db_v1(this.#handle)
+    return lib.symbols.ztts_audio_true_peak_db_v1(this.#ensureOpen())
   }
   get rtf(): number {
-    return lib.symbols.ztts_audio_rtf_v1(this.#handle)
+    return lib.symbols.ztts_audio_rtf_v1(this.#ensureOpen())
   }
   get engine(): keyof typeof EngineKind {
-    const code = lib.symbols.ztts_audio_engine_v1(this.#handle)
+    const code = lib.symbols.ztts_audio_engine_v1(this.#ensureOpen())
     return code === 1 ? 'kokoro' : code === 2 ? 'vits' : code === 3 ? 'formant' : 'auto'
   }
   get ipa(): string {
-    const p = lib.symbols.ztts_audio_ipa_v1(this.#handle)
+    const p = lib.symbols.ztts_audio_ipa_v1(this.#ensureOpen())
     return p ? new CString(p).toString() : ''
   }
   get durationSeconds(): number {
-    lib.symbols.ztts_audio_samples_v1(this.#handle, ptr(outLen))
+    lib.symbols.ztts_audio_samples_v1(this.#ensureOpen(), ptr(outLen))
     const sr = this.sampleRate
     return sr > 0 ? Number(outLen[0]!) / sr : 0
   }
   samples(): Float32Array {
-    const p = lib.symbols.ztts_audio_samples_v1(this.#handle, ptr(outLen))
+    const p = lib.symbols.ztts_audio_samples_v1(this.#ensureOpen(), ptr(outLen))
     const len = Number(outLen[0]!)
     if (!p || len === 0) return new Float32Array(0)
     return new Float32Array(toArrayBuffer(p, 0, len * 4)).slice()
@@ -439,7 +450,7 @@ export class SynthesizedAudio {
     return analyzePcm(this.samples(), this.sampleRate)
   }
   encode(format: AudioFormatName = 'wav'): Uint8Array {
-    const rc = lib.symbols.ztts_audio_encode_v1(this.#handle, Format[format], ptr(outPtr), ptr(outLen))
+    const rc = lib.symbols.ztts_audio_encode_v1(this.#ensureOpen(), Format[format], ptr(outPtr), ptr(outLen))
     if (rc !== 0) throw new TtsError(rc, lastError())
     const p = Number(outPtr[0]!)
     const len = Number(outLen[0]!)
@@ -467,6 +478,9 @@ export class TtsEngine {
     if (!this.#handle) throw new Error('zig-tts: TtsEngine has been disposed')
     return this.#handle
   }
+  get isDisposed(): boolean {
+    return !this.#handle
+  }
   static create(opts?: EngineCreateOptions): TtsEngine {
     let optBuf: ArrayBuffer | null = null
     if (opts) {
@@ -484,7 +498,7 @@ export class TtsEngine {
     return listPresets()
   }
   get hasKokoro(): boolean {
-    return lib.symbols.ztts_engine_has_kokoro_v1(this.#handle)
+    return lib.symbols.ztts_engine_has_kokoro_v1(this.#ensureOpen())
   }
   get hasVits(): boolean {
     return lib.symbols.ztts_engine_has_vits_v1(this.#ensureOpen())
@@ -512,7 +526,7 @@ export class TtsEngine {
   }
   addPronunciation(word: string, ipa: string, locale: 'en' | 'de' | 'fr' = 'en'): void {
     const rc = lib.symbols.ztts_engine_add_lexicon_v1(
-      this.#handle,
+      this.#ensureOpen(),
       Buffer.from(`${locale}\0`),
       Buffer.from(`${word}\0`),
       Buffer.from(`${ipa}\0`),
@@ -522,8 +536,9 @@ export class TtsEngine {
   loadLexiconJson(json: string | Record<string, unknown>, defaultLocale: 'en' | 'de' | 'fr' = 'en'): void {
     const raw = typeof json === 'string' ? json : JSON.stringify(json)
     const bytes = new TextEncoder().encode(raw)
+    if (bytes.length === 0) throw new TtsError(1, 'Empty lexicon JSON')
     const rc = lib.symbols.ztts_engine_load_lexicon_json_v1(
-      this.#handle,
+      this.#ensureOpen(),
       ptr(bytes),
       bytes.length,
       Buffer.from(`${defaultLocale}\0`),
@@ -531,7 +546,7 @@ export class TtsEngine {
     if (rc !== 0) throw new TtsError(rc, lastError())
   }
   loadPreset(id: string): Voice {
-    const rc = lib.symbols.ztts_voice_load_preset_v1(this.#handle, Buffer.from(`${id}\0`), ptr(outPtr))
+    const rc = lib.symbols.ztts_voice_load_preset_v1(this.#ensureOpen(), Buffer.from(`${id}\0`), ptr(outPtr))
     if (rc !== 0) throw new TtsError(rc, lastError())
     return new Voice(outPtr[0]!)
   }
@@ -575,7 +590,7 @@ export class TtsEngine {
     }
 
     const rc = lib.symbols.ztts_voice_blend_v1(
-      this.#handle,
+      this.#ensureOpen(),
       Buffer.from(`${name}\0`),
       ptr(entryBuf),
       entries.length,
@@ -587,18 +602,21 @@ export class TtsEngine {
     return new Voice(outPtr[0]!)
   }
   cloneFromPcm(name: string, pcm: Float32Array, sampleRate: number, refineSteps = 15): Voice {
-    const rc = lib.symbols.ztts_voice_clone_pcm_v1(this.#handle, Buffer.from(`${name}\0`), ptr(pcm), pcm.length, sampleRate, refineSteps, ptr(outPtr))
+    if (pcm.length === 0) throw new TtsError(1, 'Empty PCM buffer')
+    const rc = lib.symbols.ztts_voice_clone_pcm_v1(this.#ensureOpen(), Buffer.from(`${name}\0`), ptr(pcm), pcm.length, sampleRate, refineSteps, ptr(outPtr))
     if (rc !== 0) throw new TtsError(rc, lastError())
     return new Voice(outPtr[0]!)
   }
   cloneFromAudioBytes(name: string, audioBytes: Uint8Array, refineSteps = 15): Voice {
-    const rc = lib.symbols.ztts_voice_clone_bytes_v1(this.#handle, Buffer.from(`${name}\0`), ptr(audioBytes), audioBytes.length, refineSteps, ptr(outPtr))
+    if (audioBytes.length === 0) throw new TtsError(1, 'Empty audio buffer')
+    const rc = lib.symbols.ztts_voice_clone_bytes_v1(this.#ensureOpen(), Buffer.from(`${name}\0`), ptr(audioBytes), audioBytes.length, refineSteps, ptr(outPtr))
     if (rc !== 0) throw new TtsError(rc, lastError())
     return new Voice(outPtr[0]!)
   }
   phonemize(text: string, locale: 'en' | 'de' | 'fr' = 'en'): string {
+    if (text.length === 0) return ''
     const bytes = new TextEncoder().encode(text)
-    const rc = lib.symbols.ztts_phonemize_v1(this.#handle, ptr(bytes), bytes.length, Buffer.from(`${locale}\0`), ptr(outPtr), ptr(outLen))
+    const rc = lib.symbols.ztts_phonemize_v1(this.#ensureOpen(), ptr(bytes), bytes.length, Buffer.from(`${locale}\0`), ptr(outPtr), ptr(outLen))
     if (rc !== 0) throw new TtsError(rc, lastError())
     const p = Number(outPtr[0]!)
     const len = Number(outLen[0]!)
@@ -609,7 +627,7 @@ export class TtsEngine {
   renderDialogue(script: DialogueScript): DialogueOutput {
     const jsonBytes = new TextEncoder().encode(JSON.stringify(script))
     const rc = lib.symbols.ztts_render_dialogue_v1(
-      this.#handle,
+      this.#ensureOpen(),
       ptr(jsonBytes),
       jsonBytes.length,
       ptr(outPtr),
@@ -631,7 +649,7 @@ export class TtsEngine {
   renderDialogueSrt(script: DialogueScript): DialogueSrtOutput {
     const jsonBytes = new TextEncoder().encode(JSON.stringify(script))
     const rc = lib.symbols.ztts_render_dialogue_srt_v1(
-      this.#handle,
+      this.#ensureOpen(),
       ptr(jsonBytes),
       jsonBytes.length,
       ptr(outPtr),
