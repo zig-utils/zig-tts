@@ -46,6 +46,10 @@ pub fn processChain(
     defer allocator.free(buf);
     @memcpy(buf[0..input.len], input);
     if (tail_samples > 0) @memset(buf[input.len..], 0.0);
+    // Sanitize any non-finite input samples before IIR filters so NaN/Inf cannot poison filter state
+    for (buf[0..input.len]) |*s| {
+        if (!math.isFinite(s.*)) s.* = 0.0;
+    }
 
     // 1. DC Offset removal
     audio.processing.removeDcOffset(buf, 0.995);
@@ -308,4 +312,16 @@ test "processChain masters audio cleanly within ceiling" {
     defer a.free(dry.pcm);
     try std.testing.expectEqual(raw.len, dry.pcm.len);
     try std.testing.expect(dry.report.true_peak_db <= -0.95);
+
+    // Non-finite samples must not poison the IIR DC blocker or output audio
+    raw[100] = math.nan(f32);
+    raw[200] = math.inf(f32);
+    const clean = try processChain(a, &raw, 24000, .{ .trim_silence = false }, null);
+    defer a.free(clean.pcm);
+    var energy: f64 = 0.0;
+    for (clean.pcm) |s| {
+        try std.testing.expect(math.isFinite(s));
+        energy += @as(f64, s) * @as(f64, s);
+    }
+    try std.testing.expect(energy > 1.0);
 }
