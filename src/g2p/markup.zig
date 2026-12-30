@@ -98,13 +98,13 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
                 });
             }
 
-            if (std.mem.startsWith(u8, tag, "speak") or std.mem.eql(u8, tag, "/speak") or
-                std.mem.eql(u8, tag, "p") or std.mem.eql(u8, tag, "s"))
+            if (tagMatches(tag, "speak") or tagMatches(tag, "/speak") or
+                tagMatches(tag, "p") or tagMatches(tag, "s"))
             {
                 // Transparent W3C SSML structural wrapper (`<speak>`, `<p>`, `<s>`)
-            } else if (std.mem.eql(u8, tag, "/p")) {
+            } else if (tagMatches(tag, "/p")) {
                 try spans.append(allocator, .{ .kind = .pause, .content = "", .pause_ms = 450 });
-            } else if (std.mem.eql(u8, tag, "/s")) {
+            } else if (tagMatches(tag, "/s")) {
                 try spans.append(allocator, .{ .kind = .pause, .content = "", .pause_ms = 240 });
             } else if (tag[0] == '/') {
                 if (depth == 0) {
@@ -113,12 +113,12 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
                     depth -= 1;
                     cur = stack[depth];
                 }
-            } else if (std.mem.startsWith(u8, tag, "pause") or std.mem.startsWith(u8, tag, "break")) {
+            } else if (tagMatches(tag, "pause") or tagMatches(tag, "break")) {
                 const ms = parseBreakDurationMs(tag) orelse 250;
                 if (ms > 0) {
                     try spans.append(allocator, .{ .kind = .pause, .content = "", .pause_ms = @min(ms, 5000) });
                 }
-            } else if (std.mem.startsWith(u8, tag, "ipa")) {
+            } else if (tagMatches(tag, "ipa")) {
                 const end_ipa = std.mem.indexOfPos(u8, input, close + 1, "</ipa>") orelse {
                     if (strict) return error.InvalidMarkup;
                     i = close + 1;
@@ -136,7 +136,7 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
                 i = end_ipa + 6;
                 text_start = i;
                 continue;
-            } else if (std.mem.startsWith(u8, tag, "sub")) {
+            } else if (tagMatches(tag, "sub")) {
                 const end_sub = std.mem.indexOfPos(u8, input, close + 1, "</sub>") orelse {
                     if (strict) return error.InvalidMarkup;
                     i = close + 1;
@@ -155,7 +155,7 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
                 i = end_sub + 6;
                 text_start = i;
                 continue;
-            } else if (std.mem.startsWith(u8, tag, "say-as")) {
+            } else if (tagMatches(tag, "say-as")) {
                 const end_sa = std.mem.indexOfPos(u8, input, close + 1, "</say-as>") orelse {
                     if (strict) return error.InvalidMarkup;
                     i = close + 1;
@@ -175,7 +175,7 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
                 i = end_sa + 9;
                 text_start = i;
                 continue;
-            } else if (std.mem.startsWith(u8, tag, "prosody")) {
+            } else if (tagMatches(tag, "prosody")) {
                 if (depth >= stack.len) return error.InvalidMarkup;
                 stack[depth] = cur;
                 depth += 1;
@@ -188,25 +188,25 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
                 if (extractAttr(tag, "volume")) |vv| {
                     if (parseVolumeAttr(vv)) |v| cur.volume = std.math.clamp(cur.volume * v, 0.0, 2.0);
                 }
-            } else if (std.mem.startsWith(u8, tag, "rate")) {
+            } else if (tagMatches(tag, "rate")) {
                 if (depth >= stack.len) return error.InvalidMarkup;
                 stack[depth] = cur;
                 depth += 1;
                 if (parseFirstFloat(tag[4..])) |v| {
                     cur.rate = std.math.clamp(cur.rate * v, 0.4, 2.5);
                 }
-            } else if (std.mem.startsWith(u8, tag, "pitch")) {
+            } else if (tagMatches(tag, "pitch")) {
                 if (depth >= stack.len) return error.InvalidMarkup;
                 stack[depth] = cur;
                 depth += 1;
                 if (parseFirstFloat(tag[5..])) |v| {
                     cur.pitch = std.math.clamp(cur.pitch + v, -12.0, 12.0);
                 }
-            } else if (std.mem.startsWith(u8, tag, "emphasis")) {
+            } else if (tagMatches(tag, "emphasis")) {
                 if (depth >= stack.len) return error.InvalidMarkup;
                 stack[depth] = cur;
                 depth += 1;
-                cur.emphasis = 1.35;
+                cur.emphasis = if (extractAttr(tag, "level")) |lvl| parseEmphasisLevel(lvl) else 1.35;
             } else if (strict) {
                 return error.InvalidMarkup;
             }
@@ -217,6 +217,8 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
         }
         i += 1;
     }
+
+    if (strict and depth != 0) return error.InvalidMarkup;
 
     if (text_start < input.len) {
         try spans.append(allocator, .{
@@ -229,6 +231,22 @@ pub fn parseMarkup(allocator: std.mem.Allocator, input: []const u8, strict: bool
         });
     }
     return spans.toOwnedSlice(allocator);
+}
+
+fn tagMatches(tag: []const u8, name: []const u8) bool {
+    if (tag.len < name.len) return false;
+    if (!std.ascii.eqlIgnoreCase(tag[0..name.len], name)) return false;
+    if (tag.len == name.len) return true;
+    const next = tag[name.len];
+    return std.ascii.isWhitespace(next) or next == '/';
+}
+
+fn parseEmphasisLevel(s: []const u8) f32 {
+    if (std.ascii.eqlIgnoreCase(s, "strong")) return 1.45;
+    if (std.ascii.eqlIgnoreCase(s, "moderate")) return 1.28;
+    if (std.ascii.eqlIgnoreCase(s, "reduced")) return 0.82;
+    if (std.ascii.eqlIgnoreCase(s, "none")) return 1.0;
+    return 1.35;
 }
 
 fn extractAttr(tag: []const u8, attr_name: []const u8) ?[]const u8 {
@@ -267,7 +285,13 @@ fn parsePitchAttr(s: []const u8) ?f32 {
     if (std.ascii.eqlIgnoreCase(s, "medium")) return 0.0;
     if (std.ascii.eqlIgnoreCase(s, "high")) return 2.0;
     if (std.ascii.eqlIgnoreCase(s, "x-high")) return 4.0;
-    return parseFirstFloat(s);
+    const v = parseFirstFloat(s) orelse return null;
+    if (std.mem.indexOfScalar(u8, s, '%') != null) {
+        // W3C SSML relative percentage pitch: +10% -> ratio 1.10 -> 12*log2(1.10) semitones
+        const ratio = std.math.clamp(1.0 + v / 100.0, 0.25, 4.0);
+        return @floatCast(12.0 * std.math.log2(ratio));
+    }
+    return v;
 }
 
 fn parseVolumeAttr(s: []const u8) ?f32 {
@@ -343,7 +367,7 @@ pub fn stripMarkup(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
         if (input[i] == '<') {
             if (std.mem.indexOfScalarPos(u8, input, i + 1, '>')) |close| {
                 const tag = std.mem.trim(u8, input[i + 1 .. close], " \t");
-                if (std.mem.startsWith(u8, tag, "sub")) {
+                if (tagMatches(tag, "sub")) {
                     if (std.mem.indexOfPos(u8, input, close + 1, "</sub>")) |end_sub| {
                         const display = extractAttr(tag, "alias") orelse input[close + 1 .. end_sub];
                         try out.appendSlice(allocator, display);
@@ -351,7 +375,7 @@ pub fn stripMarkup(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
                         continue;
                     }
                 }
-                if (std.mem.startsWith(u8, tag, "pause") or std.mem.startsWith(u8, tag, "break")) {
+                if (tagMatches(tag, "pause") or tagMatches(tag, "break") or tagMatches(tag, "/p") or tagMatches(tag, "/s")) {
                     if (out.items.len > 0 and !std.ascii.isWhitespace(out.items[out.items.len - 1])) {
                         try out.append(allocator, ' ');
                     }
@@ -412,10 +436,21 @@ test "parseMarkup handles W3C SSML speak, prosody, sub, say-as, pause, and Misak
     defer a.free(stripped);
     try std.testing.expectEqualStrings("Hail Q'nqüra! Settlers Three", stripped);
 
-    // W3C `<p>`, `<s>`, and `<prosody volume="...">`
-    const vspans = try parseMarkup(a, "<speak><p><s><prosody volume=\"soft\">Quiet.</prosody></s></p></speak>", true);
+    // W3C `<p>`, `<s>`, `<emphasis level="...">`, percentage pitch, and strict balance checks
+    const vspans = try parseMarkup(a, "<speak><p><s><prosody volume=\"soft\" pitch=\"+100%\"><emphasis level=\"strong\">Quiet.</emphasis></prosody></s></p></speak>", true);
     defer a.free(vspans);
     try std.testing.expectApproxEqAbs(@as(f32, 0.75), vspans[0].volume_scale, 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 12.0), vspans[0].pitch_semitones, 0.05);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.45), vspans[0].emphasis, 1e-4);
     try std.testing.expectEqual(@as(u32, 240), vspans[1].pause_ms);
     try std.testing.expectEqual(@as(u32, 450), vspans[2].pause_ms);
+
+    // Unclosed tag and unknown prefix-colliding tag (`<subject>`) must fail strict mode
+    try std.testing.expectError(error.InvalidMarkup, parseMarkup(a, "<prosody rate=\"90%\">unclosed", true));
+    try std.testing.expectError(error.InvalidMarkup, parseMarkup(a, "<subject>hi</subject>", true));
+
+    // Paragraph tags must leave spaces between sentences in stripped captions
+    const pstrip = try stripMarkup(a, "<p>First.</p><p>Second.</p>");
+    defer a.free(pstrip);
+    try std.testing.expectEqualStrings("First. Second.", pstrip);
 }
