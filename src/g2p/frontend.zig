@@ -377,9 +377,15 @@ fn lookupEnglishStem(allocator: std.mem.Allocator, stem: []const u8, opts: Front
     const with_e = try std.fmt.allocPrint(allocator, "{s}e", .{stem});
     defer allocator.free(with_e);
     if (lookupLexicons(with_e, opts)) |hit| return hit;
-    // Try undoubling final consonant (e.g. "planning" -> "plan")
+    // Try undoubling final consonant (e.g. "planning" -> "plan", "biggest" -> "big")
     if (stem.len >= 3 and stem[stem.len - 1] == stem[stem.len - 2]) {
         if (lookupLexicons(stem[0 .. stem.len - 1], opts)) |hit| return hit;
+    }
+    // Try restoring final 'y' from 'i' (e.g. "happier" -> "happy", "heavily" -> "heavy")
+    if (stem.len >= 3 and stem[stem.len - 1] == 'i') {
+        const with_y = try std.fmt.allocPrint(allocator, "{s}y", .{stem[0 .. stem.len - 1]});
+        defer allocator.free(with_y);
+        if (lookupLexicons(with_y, opts)) |hit| return hit;
     }
     return null;
 }
@@ -481,10 +487,16 @@ fn tryGermanCompound(allocator: std.mem.Allocator, lower: []const u8, opts: Fron
             if (lookupLexicons(right, opts)) |r_ipa| {
                 return try std.fmt.allocPrint(allocator, "{s}{s}", .{ l_ipa, r_ipa });
             }
-            // Linking Fugenelement ('s', 'n')
+            // Linking Fugenelement ('s', 'n', 'en', 'es')
             if (right.len >= 4 and (right[0] == 's' or right[0] == 'n')) {
                 if (lookupLexicons(right[1..], opts)) |r_ipa| {
                     const link = if (right[0] == 's') "s" else "n";
+                    return try std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ l_ipa, link, r_ipa });
+                }
+            }
+            if (right.len >= 5 and (std.mem.startsWith(u8, right, "en") or std.mem.startsWith(u8, right, "es"))) {
+                if (lookupLexicons(right[2..], opts)) |r_ipa| {
+                    const link = if (right[1] == 'n') "ən" else "əs";
                     return try std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ l_ipa, link, r_ipa });
                 }
             }
@@ -512,6 +524,45 @@ fn isSpelledAcronym(raw_word: []const u8) bool {
     return false;
 }
 
+/// Split French clitic elisions (`l'eau`, `d'or`, `c'est`, `j'ai`, `qu'il`, `jusqu'à`, `lorsqu'il`)
+/// so the elided consonant and root word are phonemized independently with exact lexicon lookup.
+fn tryFrenchElision(allocator: std.mem.Allocator, lower: []const u8, opts: FrontendOptions) !?[]u8 {
+    const apos = std.mem.indexOfScalar(u8, lower, '\'') orelse return null;
+    if (apos == 0 or apos + 1 >= lower.len) return null;
+    const prefix = lower[0..apos];
+    const root = lower[apos + 1 ..];
+    const pre_ipa: []const u8 = if (std.mem.eql(u8, prefix, "l"))
+        "l"
+    else if (std.mem.eql(u8, prefix, "d"))
+        "d"
+    else if (std.mem.eql(u8, prefix, "n"))
+        "n"
+    else if (std.mem.eql(u8, prefix, "m"))
+        "m"
+    else if (std.mem.eql(u8, prefix, "t"))
+        "t"
+    else if (std.mem.eql(u8, prefix, "s") or std.mem.eql(u8, prefix, "c"))
+        "s"
+    else if (std.mem.eql(u8, prefix, "j"))
+        "ʒ"
+    else if (std.mem.eql(u8, prefix, "qu"))
+        "k"
+    else if (std.mem.eql(u8, prefix, "jusqu"))
+        "ʒysk"
+    else if (std.mem.eql(u8, prefix, "lorsqu"))
+        "lɔʁsk"
+    else if (std.mem.eql(u8, prefix, "puisqu"))
+        "pɥisk"
+    else
+        return null;
+    const root_ipa = if (lookupLexicons(root, opts)) |hit|
+        try allocator.dupe(u8, hit)
+    else
+        try rules_fr.wordToIpa(allocator, root);
+    defer allocator.free(root_ipa);
+    return try std.fmt.allocPrint(allocator, "{s}{s}", .{ pre_ipa, root_ipa });
+}
+
 fn wordToIpa(allocator: std.mem.Allocator, raw_word: []const u8, opts: FrontendOptions) ![]u8 {
     const lower = try lexicon_mod.asciiLowerAlloc(allocator, raw_word);
     defer allocator.free(lower);
@@ -520,6 +571,12 @@ fn wordToIpa(allocator: std.mem.Allocator, raw_word: []const u8, opts: FrontendO
 
     if (isSpelledAcronym(raw_word)) {
         return spellOutToIpa(allocator, raw_word, opts.locale);
+    }
+    // Pluralized ALL-CAPS acronym (`APIs`, `URLs`, `SDKs`, `NPCs`, `GPUs`)
+    if (opts.locale == .en and raw_word.len >= 3 and raw_word[raw_word.len - 1] == 's' and isSpelledAcronym(raw_word[0 .. raw_word.len - 1])) {
+        const base = try spellOutToIpa(allocator, raw_word[0 .. raw_word.len - 1], opts.locale);
+        defer allocator.free(base);
+        return try std.fmt.allocPrint(allocator, "{s}z", .{base});
     }
 
     // If hyphenated (e.g. "wood-chop"), phonemize parts separately
@@ -541,6 +598,8 @@ fn wordToIpa(allocator: std.mem.Allocator, raw_word: []const u8, opts: FrontendO
         if (try tryEnglishMorphology(allocator, lower, opts)) |morph| return morph;
     } else if (opts.locale == .de) {
         if (try tryGermanCompound(allocator, lower, opts)) |comp| return comp;
+    } else if (opts.locale == .fr) {
+        if (try tryFrenchElision(allocator, lower, opts)) |el| return el;
     }
 
     return switch (opts.locale) {
@@ -589,10 +648,15 @@ test "frontend phonemizes Settlers III lore, English morphology, and German comp
     defer morph.deinit(a);
     try std.testing.expect(std.mem.indexOf(u8, morph.full_ipa, "ɹiːbɪld") != null);
 
-    // ALL-CAPS acronyms (`API`, `TTS`, `CPU`) spell out cleanly without breaking normal ALL-CAPS words (`ROME`)
-    var acro = try phonemize(a, "TTS API for ROME!", .{ .locale = .en });
+    // ALL-CAPS acronyms (`API`, `TTS`, `APIs`) spell out cleanly without breaking normal ALL-CAPS words (`ROME`)
+    var acro = try phonemize(a, "TTS APIs for ROME!", .{ .locale = .en });
     defer acro.deinit(a);
     try std.testing.expect(std.mem.indexOf(u8, acro.full_ipa, "tiː tiː ɛs") != null);
-    try std.testing.expect(std.mem.indexOf(u8, acro.full_ipa, "eɪ piː aɪ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, acro.full_ipa, "eɪ piː aɪz") != null);
     try std.testing.expect(std.mem.indexOf(u8, acro.full_ipa, "ɹoʊm") != null);
+
+    // French clitic elisions (`l'eau`, `c'est`)
+    var fr_el = try phonemize(a, "L'eau, c'est bon!", .{ .locale = .fr });
+    defer fr_el.deinit(a);
+    try std.testing.expect(std.mem.indexOf(u8, fr_el.full_ipa, "lo") != null);
 }
