@@ -108,6 +108,7 @@ pub fn build(b: *std.Build) void {
         .{ .query = "x86_64-freebsd", .slug = "freebsd-x64" },
     };
     const rel_options = b.addOptions();
+    rel_options.addOption([]const u8, "package_name", lib_name);
     rel_options.addOption([]const u8, "version", zon.version);
     rel_options.addOption(bool, "use_accelerate", false);
     rel_options.addOption(bool, "use_metal", false);
