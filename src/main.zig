@@ -54,6 +54,8 @@ pub fn main(init: std.process.Init) !void {
         try cmdServe(gpa, io, out, args[2..], false, 8080);
     } else if (std.mem.eql(u8, cmd, "models")) {
         try cmdModels(gpa, io, init.environ_map, out, args[2..]);
+    } else if (std.mem.eql(u8, cmd, "analyze")) {
+        try cmdAnalyze(gpa, io, out, args[2..]);
     } else {
         try out.print("Unknown command: {s}\n", .{cmd});
         try printHelp(out);
@@ -68,12 +70,14 @@ fn printHelp(out: *std.Io.Writer) !void {
         \\Commands:
         \\  tts speak <text|--stdin> [opts]        Synthesize speech to WAV/FLAC/AIFF/ADPCM/PCM or --play
         \\      --voice/-v <id|file>  -o <out>  --format/-f wav|wav_f32|flac|aiff|adpcm|pcm|pcm_f32
-        \\      --locale en|de|fr  --style <name>  --speed <f>  --pitch <st>
+        \\      --locale en|de|fr  --style <name>  --speed <f>  --pitch <st>  --pause-scale <f>
         \\      --sample-rate/-r <Hz>  --seed <n>  --engine auto|kokoro|vits|formant
         \\      --no-fx  --strict-markup  --stats  --play
         \\  tts phonemize <text> [opts]            Print pure-Zig IPA transcription (--locale en|de|fr --strict-markup --json)
+        \\  tts analyze <audio-file> [--json]      Inspect WAV/FLAC/OGG/AIFF audio quality (duration, RMS, peak, clipping, silence)
         \\  tts voice list [--pack <p>] [-q <q>] [--json] List all 30 built-in voices (18 default + 12 Settlers III)
         \\  tts voice aliases [--json]             List OpenAI voice aliases -> built-in preset mappings
+        \\  tts voice similar <id> [--limit N] [--json] Rank nearest built-in voices by style cosine similarity
         \\  tts voice audition <id|file> [--play]  Synthesize a quick sample line for a voice
         \\  tts voice inspect <id|file> [--summary] Print voice JSON recipe or compact summary
         \\  tts voice diff <voiceA> <voiceB>       Compare two voices (prosody, traits, FX, style cosine similarity)
@@ -89,9 +93,9 @@ fn printHelp(out: *std.Io.Writer) !void {
         \\      -o scene.wav  --format wav|flac|adpcm|pcm  --vtt scene.vtt  --srt scene.srt
         \\  tts studio [--host 127.0.0.1] [--port 8765] Launch the local Voice Designer Studio web UI
         \\  tts serve  [--host 127.0.0.1] [--port 8080] Start the OpenAI-compatible HTTP TTS server
-        \\  tts models list                        Show neural & built-in model catalog
+        \\  tts models list [--json]               Show neural & built-in model catalog
         \\  tts models get <alias> [--cache dir]   Download a neural model into the local cache
-        \\  tts models verify <file>               Compute SHA-256 checksum of a cached model
+        \\  tts models verify <file> [--sha256 h]  Compute or verify SHA-256 checksum of a cached model
         \\  tts models quantize <in> -o <out.gguf> Quantize .safetensors to Q8_0 GGUF
         \\  tts version                            Print version & backend capabilities
         \\
@@ -941,6 +945,49 @@ fn cmdModels(gpa: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.M
 
     try out.print("Unknown models subcommand: {s} (expected: list, get, verify, quantize)\n", .{sub});
     return error.UnknownSubcommand;
+}
+
+fn cmdAnalyze(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, args: []const []const u8) !void {
+    var path: ?[]const u8 = null;
+    var as_json = false;
+    for (args) |a| {
+        if (std.mem.eql(u8, a, "--json")) {
+            as_json = true;
+        } else if (path == null and a.len > 0 and a[0] != '-') {
+            path = a;
+        }
+    }
+    const audio_path = path orelse return error.MissingInput;
+    const raw = try readFileAll(gpa, io, audio_path);
+    defer gpa.free(raw);
+    var dec = try tts.fx.master.decodeAudioBytes(gpa, raw);
+    defer dec.deinit(gpa);
+    const st = tts.fx.master.analyzePcm(dec.mono_pcm, dec.sample_rate);
+    if (as_json) {
+        try out.print("{{\"file\":\"{s}\",\"sample_rate\":{d},\"channels\":{d},\"frames\":{d},\"duration_sec\":{d:.4},\"rms_db\":{d:.2},\"peak_db\":{d:.2},\"clipped_samples\":{d},\"silence_ratio\":{d:.4}}}\n", .{
+            audio_path,
+            dec.sample_rate,
+            dec.channels,
+            dec.mono_pcm.len,
+            st.duration_sec,
+            st.rms_db,
+            st.peak_db,
+            st.clipped_samples,
+            st.silence_ratio,
+        });
+    } else {
+        try out.print("{s}: {d:.2}s, {d} Hz, {d}ch, {d} frames, rms={d:.1} dBFS, peak={d:.1} dBFS, clipped={d}, silence={d:.1}%\n", .{
+            audio_path,
+            st.duration_sec,
+            dec.sample_rate,
+            dec.channels,
+            dec.mono_pcm.len,
+            st.rms_db,
+            st.peak_db,
+            st.clipped_samples,
+            st.silence_ratio * 100.0,
+        });
+    }
 }
 
 fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
