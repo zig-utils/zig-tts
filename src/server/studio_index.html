@@ -188,7 +188,11 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
         <span id="micStatus" style="font-size:11px;color:var(--muted);">Ready</span>
       </div>
       <input id="cloneFile" type="file" accept=".wav,.flac,.ogg,.aiff,audio/*" />
-      <div style="margin-top:6px;"><button id="btnClone" class="secondary" style="width:100%;">Extract Speaker .zvoice</button></div>
+      <div class="row" style="margin-top:6px;">
+        <button id="btnClone" class="secondary" style="flex:1;">Extract Speaker .zvoice</button>
+        <button id="btnAnalyzeFile" class="chip" title="Inspect sample rate, RMS, peak, clipping & silence via /api/analyze">Analyze</button>
+      </div>
+      <div id="analyzeOut" style="font-size:11px;color:var(--muted);margin-top:4px;"></div>
     </section>
   </main>
   <script>
@@ -612,6 +616,15 @@ settlers.qnqura | 0.0 | Enough boasting — the Amazons claim the ridge!</textar
       const file = $('cloneFile').files[0];
       if (!file) { $('status').textContent = 'Choose an audio file first'; return; }
       await cloneArrayBuffer(await file.arrayBuffer());
+    };
+    $('btnAnalyzeFile').onclick = async () => {
+      const file = $('cloneFile').files[0];
+      if (!file) { $('analyzeOut').textContent = 'Choose an audio file first'; return; }
+      $('analyzeOut').textContent = 'Analyzing...';
+      const res = await fetch('/api/analyze', { method: 'POST', body: await file.arrayBuffer() });
+      if (!res.ok) { $('analyzeOut').textContent = 'Unsupported audio format'; return; }
+      const s = await res.json();
+      $('analyzeOut').textContent = `${s.duration_sec.toFixed(2)}s · ${s.sample_rate}Hz ${s.channels}ch · RMS ${s.rms_db.toFixed(1)}dB · peak ${s.peak_db.toFixed(1)}dB · clipped ${s.clipped_samples} · silence ${(s.silence_ratio * 100).toFixed(0)}%`;
     };
 
     function encodeWavMono(samples, sr) {
