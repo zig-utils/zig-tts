@@ -24,3 +24,13 @@ if (!zonVer || !pkgVer || zonVer !== pkgVer) {
   process.exit(1)
 }
 console.log(`Package version ${zonVer} agrees across build.zig.zon and package.json`)
+
+if (read('src/server/studio_index.html') !== read('presets/studio/index.html')) {
+  console.error('Studio HTML drift: src/server/studio_index.html differs from presets/studio/index.html')
+  process.exit(1)
+}
+if (read('src/voice/settlers_lexicon.json') !== read('presets/packs/settlers-iii/lexicon.json')) {
+  console.error('Lexicon drift: src/voice/settlers_lexicon.json differs from presets/packs/settlers-iii/lexicon.json')
+  process.exit(1)
+}
+console.log('Embedded studio HTML and settlers lexicon match presets/')
