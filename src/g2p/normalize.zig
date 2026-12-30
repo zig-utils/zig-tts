@@ -718,6 +718,14 @@ fn appendOrdinalEn(out: *std.ArrayList(u8), allocator: std.mem.Allocator, n: u64
             try out.appendSlice(allocator, " thousand ");
             try appendOrdinalEn(out, allocator, n % 1000);
         }
+    } else if (n < 1_000_000_000) {
+        try appendNumberEn(out, allocator, n / 1_000_000);
+        if (n % 1_000_000 == 0) {
+            try out.appendSlice(allocator, " millionth");
+        } else {
+            try out.appendSlice(allocator, " million ");
+            try appendOrdinalEn(out, allocator, n % 1_000_000);
+        }
     } else {
         try appendNumberEn(out, allocator, n);
         try out.appendSlice(allocator, "th");
@@ -819,6 +827,18 @@ fn appendNumberDe(out: *std.ArrayList(u8), allocator: std.mem.Allocator, n: u64)
             try out.append(allocator, ' ');
             try appendNumberDe(out, allocator, n % 1_000_000);
         }
+    } else if (n < 1_000_000_000_000) {
+        const mrd = n / 1_000_000_000;
+        if (mrd == 1) {
+            try out.appendSlice(allocator, "eine Milliarde");
+        } else {
+            try appendNumberDe(out, allocator, mrd);
+            try out.appendSlice(allocator, " Milliarden");
+        }
+        if (n % 1_000_000_000 != 0) {
+            try out.append(allocator, ' ');
+            try appendNumberDe(out, allocator, n % 1_000_000_000);
+        }
     } else {
         var buf: [32]u8 = undefined;
         try out.appendSlice(allocator, try std.fmt.bufPrint(&buf, "{d}", .{n}));
@@ -904,6 +924,14 @@ fn appendNumberFr(out: *std.ArrayList(u8), allocator: std.mem.Allocator, n: u64)
             try out.append(allocator, ' ');
             try appendNumberFr(out, allocator, n % 1_000_000);
         }
+    } else if (n < 1_000_000_000_000) {
+        const mrd = n / 1_000_000_000;
+        try appendNumberFr(out, allocator, mrd);
+        try out.appendSlice(allocator, if (mrd == 1) " milliard" else " milliards");
+        if (n % 1_000_000_000 != 0) {
+            try out.append(allocator, ' ');
+            try appendNumberFr(out, allocator, n % 1_000_000_000);
+        }
     } else {
         var buf: [32]u8 = undefined;
         try out.appendSlice(allocator, try std.fmt.bufPrint(&buf, "{d}", .{n}));
@@ -934,11 +962,14 @@ pub fn splitClauses(allocator: std.mem.Allocator, text: []const u8, max_chars: u
             var has_q = (text[i] == '?');
             var has_ex = (text[i] == '!');
             if (is_end_punct) {
-                // Consume consecutive end punctuation (`...`, `?!`, `!!!`) as a single clause boundary
+                // Consume consecutive end punctuation (`...`, `?!`, `!!!`) and trailing closing quotes/parens
                 while (i + 1 < text.len and (text[i + 1] == '.' or text[i + 1] == '!' or text[i + 1] == '?')) {
                     i += 1;
                     if (text[i] == '?') has_q = true;
                     if (text[i] == '!') has_ex = true;
+                }
+                while (i + 1 < text.len and (text[i + 1] == '"' or text[i + 1] == '\'' or text[i + 1] == ')' or text[i + 1] == ']')) {
+                    i += 1;
                 }
             }
             const end_pos = if (is_end_punct or is_mid_punct) i + 1 else i;
@@ -1255,4 +1286,23 @@ test "normalizeText handles currency scales, DE/FR times, math symbols, emails, 
     defer a.free(s7);
     try std.testing.expect(std.mem.indexOf(u8, s7, "premier") != null);
     try std.testing.expect(std.mem.indexOf(u8, s7, "troisième") != null);
+
+    // DE/FR billions, >1M EN ordinals, and quoted clause splitting
+    const b_de = try normalizeText(a, "2000000000 Sterne", .de);
+    defer a.free(b_de);
+    try std.testing.expect(std.mem.indexOf(u8, b_de, "zwei Milliarden") != null);
+    const b_fr = try normalizeText(a, "1000000000 étoiles", .fr);
+    defer a.free(b_fr);
+    try std.testing.expect(std.mem.indexOf(u8, b_fr, "un milliard") != null);
+    const ord_m = try normalizeText(a, "1000001st visitor", .en);
+    defer a.free(ord_m);
+    try std.testing.expect(std.mem.indexOf(u8, ord_m, "one million first") != null);
+    const q_clauses = try splitClauses(a, "He shouted \"Charge!\" Then we marched.", 200);
+    defer {
+        for (q_clauses) |c| a.free(c.text);
+        a.free(q_clauses);
+    }
+    try std.testing.expectEqual(@as(usize, 2), q_clauses.len);
+    try std.testing.expectEqualStrings("He shouted \"Charge!\"", q_clauses[0].text);
+    try std.testing.expectEqualStrings("Then we marched.", q_clauses[1].text);
 }
