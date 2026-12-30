@@ -55,6 +55,46 @@ pub const AudioStats = struct {
     silence_ratio: f32,
 };
 
+pub const DecodedAudio = struct {
+    mono_pcm: []f32,
+    sample_rate: u32,
+    channels: u16,
+
+    pub fn deinit(self: *DecodedAudio, allocator: std.mem.Allocator) void {
+        allocator.free(self.mono_pcm);
+        self.* = undefined;
+    }
+};
+
+/// Decode any WAV, FLAC, AIFF, or OGG/Vorbis audio container into downmixed mono float32 PCM.
+pub fn decodeAudioBytes(allocator: std.mem.Allocator, bytes: []const u8) !DecodedAudio {
+    var frame: audio.AudioFrame = if (audio.wav.isWav(bytes))
+        try audio.wav.decode(allocator, bytes)
+    else if (audio.flac.isFlac(bytes))
+        try audio.flac.decode(allocator, bytes)
+    else if (audio.aiff.isAiff(bytes))
+        try audio.aiff.decode(allocator, bytes)
+    else if (audio.ogg.isOgg(bytes))
+        try audio.ogg.decode(allocator, bytes)
+    else
+        return error.UnsupportedFormat;
+    defer frame.deinit();
+    if (frame.num_samples == 0 or frame.channels == 0) return error.InvalidAudio;
+
+    const mono = try allocator.alloc(f32, frame.num_samples);
+    const ch_f: f32 = @floatFromInt(frame.channels);
+    for (0..frame.num_samples) |i| {
+        var acc: f32 = 0.0;
+        for (0..frame.channels) |ch| acc += frame.getSampleF32(i, @intCast(ch));
+        mono[i] = acc / ch_f;
+    }
+    return .{
+        .mono_pcm = mono,
+        .sample_rate = frame.sample_rate,
+        .channels = frame.channels,
+    };
+}
+
 /// Compute fast quality telemetry (RMS dBFS, peak dBFS, duration, clipped count, silence ratio)
 /// on a float32 PCM buffer.
 pub fn analyzePcm(pcm: []const f32, sample_rate: u32) AudioStats {

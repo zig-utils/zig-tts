@@ -14,6 +14,7 @@ const tensor = @import("tensor");
 const voice_mod = @import("Voice.zig");
 const blend = @import("blend.zig");
 const vocab = @import("../g2p/vocab.zig");
+const master = @import("../fx/master.zig");
 
 pub const CloneOptions = struct {
     name: []const u8 = "Cloned Voice",
@@ -263,27 +264,9 @@ pub fn cloneFromAudioBytes(
     bytes: []const u8,
     opts: CloneOptions,
 ) !CloneResult {
-    var frame: audio.AudioFrame = if (audio.wav.isWav(bytes))
-        try audio.wav.decode(allocator, bytes)
-    else if (audio.flac.isFlac(bytes))
-        try audio.flac.decode(allocator, bytes)
-    else if (audio.aiff.isAiff(bytes))
-        try audio.aiff.decode(allocator, bytes)
-    else if (audio.ogg.isOgg(bytes))
-        try audio.ogg.decode(allocator, bytes)
-    else
-        return error.UnsupportedFormat;
-    defer frame.deinit();
-    if (frame.num_samples == 0 or frame.channels == 0) return error.InvalidAudio;
-
-    const mono = try allocator.alloc(f32, frame.num_samples);
-    defer allocator.free(mono);
-    for (0..frame.num_samples) |i| {
-        var acc: f32 = 0.0;
-        for (0..frame.channels) |ch| acc += frame.getSampleF32(i, @intCast(ch));
-        mono[i] = acc / @as(f32, @floatFromInt(@max(frame.channels, 1)));
-    }
-    return cloneFromPcm(allocator, mono, frame.sample_rate, opts);
+    var dec = try master.decodeAudioBytes(allocator, bytes);
+    defer dec.deinit(allocator);
+    return cloneFromPcm(allocator, dec.mono_pcm, dec.sample_rate, opts);
 }
 
 fn hzToMelSlaney(hz: f64) f64 {
