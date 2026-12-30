@@ -148,7 +148,32 @@ pub fn phonemize(
 fn spellOutToIpa(allocator: std.mem.Allocator, content: []const u8, locale: Locale) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
-    for (content) |c| {
+    var idx: usize = 0;
+    while (idx < content.len) {
+        const rem = content[idx..];
+        // Handle German & French UTF-8 special letters in `<say-as interpret-as="characters">`
+        if (locale == .de) {
+            const de_sym: ?struct { len: usize, ipa: []const u8 } =
+                if (std.mem.startsWith(u8, rem, "ä") or std.mem.startsWith(u8, rem, "Ä")) .{ .len = 2, .ipa = "ɛː" } else if (std.mem.startsWith(u8, rem, "ö") or std.mem.startsWith(u8, rem, "Ö")) .{ .len = 2, .ipa = "øː" } else if (std.mem.startsWith(u8, rem, "ü") or std.mem.startsWith(u8, rem, "Ü")) .{ .len = 2, .ipa = "yː" } else if (std.mem.startsWith(u8, rem, "ß")) .{ .len = 2, .ipa = "ɛsˈtsɛt" } else null;
+            if (de_sym) |ds| {
+                if (out.items.len > 0) try out.append(allocator, ' ');
+                try out.appendSlice(allocator, ds.ipa);
+                idx += ds.len;
+                continue;
+            }
+        } else if (locale == .fr) {
+            const fr_sym: ?struct { len: usize, ipa: []const u8 } =
+                if (std.mem.startsWith(u8, rem, "é") or std.mem.startsWith(u8, rem, "É")) .{ .len = 2, .ipa = "e" } else if (std.mem.startsWith(u8, rem, "è") or std.mem.startsWith(u8, rem, "ê") or std.mem.startsWith(u8, rem, "È") or std.mem.startsWith(u8, rem, "Ê")) .{ .len = 2, .ipa = "ɛ" } else if (std.mem.startsWith(u8, rem, "ç") or std.mem.startsWith(u8, rem, "Ç")) .{ .len = 2, .ipa = "se" } else null;
+            if (fr_sym) |fs| {
+                if (out.items.len > 0) try out.append(allocator, ' ');
+                try out.appendSlice(allocator, fs.ipa);
+                idx += fs.len;
+                continue;
+            }
+        }
+
+        const c = content[idx];
+        idx += 1;
         const lc = std.ascii.toLower(c);
         const sym: ?[]const u8 = switch (locale) {
             .en => switch (lc) {
@@ -188,6 +213,7 @@ fn spellOutToIpa(allocator: std.mem.Allocator, content: []const u8, locale: Loca
                 '7' => "ˈsɛvən",
                 '8' => "eɪt",
                 '9' => "naɪn",
+                '.' => "dɑːt",
                 else => null,
             },
             .de => switch (lc) {
@@ -227,6 +253,7 @@ fn spellOutToIpa(allocator: std.mem.Allocator, content: []const u8, locale: Loca
                 '7' => "ˈziːbən",
                 '8' => "axt",
                 '9' => "nɔʏn",
+                '.' => "pʊŋkt",
                 else => null,
             },
             .fr => switch (lc) {
@@ -266,6 +293,7 @@ fn spellOutToIpa(allocator: std.mem.Allocator, content: []const u8, locale: Loca
                 '7' => "sɛt",
                 '8' => "ɥit",
                 '9' => "nœf",
+                '.' => "pwɛ̃",
                 else => null,
             },
         };

@@ -64,10 +64,24 @@ pub fn normalizeText(allocator: std.mem.Allocator, input: []const u8, locale: Lo
             i += 3;
             continue;
         }
-        if (std.mem.startsWith(u8, input[i..], "\xe2\x80\x9c") or std.mem.startsWith(u8, input[i..], "\xe2\x80\x9d")) {
-            // smart double quotes (“ ”) -> ASCII quote
+        if (std.mem.startsWith(u8, input[i..], "\xe2\x80\x9c") or std.mem.startsWith(u8, input[i..], "\xe2\x80\x9d") or
+            std.mem.startsWith(u8, input[i..], "\xe2\x80\x9e"))
+        {
+            // smart / German double quotes (“ ” „) -> ASCII quote
             try out.append(allocator, '"');
             i += 3;
+            continue;
+        }
+        if (std.mem.startsWith(u8, input[i..], "\xc2\xab") or std.mem.startsWith(u8, input[i..], "\xc2\xbb")) {
+            // French/German guillemets (« ») -> ASCII quote
+            try out.append(allocator, '"');
+            i += 2;
+            continue;
+        }
+        if (std.mem.startsWith(u8, input[i..], "\xc2\xa0")) {
+            // non-breaking space -> ASCII space
+            try out.append(allocator, ' ');
+            i += 2;
             continue;
         }
         if (std.mem.startsWith(u8, input[i..], "\xe2\x80\xa6")) {
