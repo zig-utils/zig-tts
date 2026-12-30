@@ -448,9 +448,14 @@ test "all 30 built-in presets (18 default + 12 Settlers III) parse cleanly" {
         try std.testing.expectEqualStrings(p.id, v.id);
         try std.testing.expectEqual(@as(usize, 1), v.style_rows);
     }
-    // Case-insensitive lookup + OpenAI alias resolution
+    // Case-insensitive lookup + verify every OpenAI alias resolves to a real preset
     var upper = (try loadBuiltin(a, "Settlers.Jupiter")) orelse return error.TestUnexpectedResult;
     defer upper.deinit(a);
     try std.testing.expectEqualStrings("settlers.jupiter", upper.id);
     try std.testing.expectEqualStrings("royal_herald", resolveAlias("verse"));
+    for (openai_aliases) |al| {
+        var av = (try loadBuiltin(a, al.alias)) orelse return error.TestUnexpectedResult;
+        defer av.deinit(a);
+        try std.testing.expectEqualStrings(al.target_id, av.id);
+    }
 }
