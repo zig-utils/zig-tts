@@ -232,6 +232,12 @@ fn handleRequest(raw_ctx: *anyopaque, _: *http.Ctx, req: *const http.Request, re
         return;
     }
 
+    if (std.mem.eql(u8, path, "/api/analyze")) {
+        if (req.method != .POST) return writeMethodNotAllowed(res, "POST, OPTIONS");
+        handleAnalyzeAudio(state, req, res);
+        return;
+    }
+
     writeError(res, 404, "Not found");
 }
 
@@ -877,6 +883,7 @@ const openapi_spec_json: []const u8 =
     \\"/api/blend":{"post":{"summary":"SLERP-blend up to 16 voices and synthesize"}},
     \\"/api/dialogue":{"post":{"summary":"Render stereo multi-speaker dialogue (?format=wav|flac|aiff|vtt|srt)"}},
     \\"/api/clone":{"post":{"summary":"Zero-shot + few-shot clone a .zvoice from WAV/FLAC/OGG/AIFF audio"}},
+    \\"/api/analyze":{"post":{"summary":"Analyze WAV/FLAC/OGG/AIFF audio for duration, RMS dBFS, peak dBFS, clipping, and silence ratio"}},
     \\"/api/export":{"post":{"summary":"Pack a .voice.json recipe into an integrity-checked .zvoice binary"}}
     \\}}
     \\
@@ -960,6 +967,28 @@ fn handleVoiceSimilarity(state: *AppState, id_a: []const u8, id_b: []const u8, r
         va.id,
         vb.id,
         sim,
+    }) catch return;
+    res.status = 200;
+    res.content_type = "application/json; charset=utf-8";
+    res.writeBody(body) catch {};
+}
+
+fn handleAnalyzeAudio(state: *AppState, req: *const http.Request, res: *http.Response) void {
+    var dec = tts.fx.master.decodeAudioBytes(state.allocator, req.body) catch {
+        writeError(res, 400, "Provide a valid WAV, FLAC, OGG, or AIFF audio payload");
+        return;
+    };
+    defer dec.deinit(state.allocator);
+    const st = tts.fx.master.analyzePcm(dec.mono_pcm, dec.sample_rate);
+    const body = std.fmt.allocPrint(res.gpa, "{{\"sample_rate\":{d},\"channels\":{d},\"frames\":{d},\"duration_sec\":{d:.4},\"rms_db\":{d:.2},\"peak_db\":{d:.2},\"clipped_samples\":{d},\"silence_ratio\":{d:.4}}}\n", .{
+        dec.sample_rate,
+        dec.channels,
+        dec.mono_pcm.len,
+        st.duration_sec,
+        st.rms_db,
+        st.peak_db,
+        st.clipped_samples,
+        st.silence_ratio,
     }) catch return;
     res.status = 200;
     res.content_type = "application/json; charset=utf-8";
