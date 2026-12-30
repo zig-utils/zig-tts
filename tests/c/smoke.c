@@ -36,6 +36,9 @@ int main(void) {
   if (ztts_analyze_audio_bytes_v1(wav, wav_len, &wav_stats) != ZTTS_OK || wav_stats.duration_sec <= 0.2) return 29;
   ztts_bytes_free_v1(wav, wav_len);
   if (ztts_engine_has_kokoro_v1(eng) || ztts_engine_has_vits_v1(eng)) return 30;
+  const uint8_t bogus[4] = { 'B', 'A', 'D', '!' };
+  if (ztts_engine_load_kokoro_bytes_v1(eng, bogus, sizeof bogus) != ZTTS_INVALID_MODEL) return 37;
+  if (ztts_engine_load_vits_bytes_v1(eng, bogus, sizeof bogus) != ZTTS_INVALID_MODEL) return 38;
   if (ztts_engine_add_lexicon_v1(eng, "en", "Zigtropolis", "z\xc9\xaa\xc9\xa1\xcb\x88t\xc9\xb9\xc9\x91p\xc9\x99l\xc9\xaas") != ZTTS_OK) return 34;
   uint8_t *lex_ipa = NULL;
   size_t lex_ipa_len = 0;

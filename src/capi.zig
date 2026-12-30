@@ -180,6 +180,34 @@ export fn ztts_engine_has_vits_v1(engine: ?*const EngineHandle) bool {
     return h.engine.hasVits();
 }
 
+export fn ztts_engine_load_kokoro_bytes_v1(engine: ?*EngineHandle, bytes: ?[*]const u8, len: usize) Status {
+    const eh = engine orelse return .invalid_argument;
+    const bp = bytes orelse return .invalid_argument;
+    if (len == 0) return .invalid_argument;
+    eh.engine.loadKokoroBytes(bp[0..len]) catch |err| {
+        setLastError(@errorName(err));
+        return switch (err) {
+            error.OutOfMemory => .out_of_memory,
+            else => .invalid_model,
+        };
+    };
+    return .ok;
+}
+
+export fn ztts_engine_load_vits_bytes_v1(engine: ?*EngineHandle, bytes: ?[*]const u8, len: usize) Status {
+    const eh = engine orelse return .invalid_argument;
+    const bp = bytes orelse return .invalid_argument;
+    if (len == 0) return .invalid_argument;
+    eh.engine.loadVitsBytes(bp[0..len]) catch |err| {
+        setLastError(@errorName(err));
+        return switch (err) {
+            error.OutOfMemory => .out_of_memory,
+            else => .invalid_model,
+        };
+    };
+    return .ok;
+}
+
 export fn ztts_engine_add_lexicon_v1(
     engine: ?*EngineHandle,
     locale: ?[*:0]const u8,
@@ -310,11 +338,18 @@ export fn ztts_voice_blend_v1(
     var vp = tts.voice.Voice.Prosody{};
     if (traits) |t| {
         if (t.size < @sizeOf(VoiceTraits)) return .invalid_argument;
-        vt = .{ .age = t.age, .depth = t.depth, .warmth = t.warmth, .rasp = t.rasp, .breathiness = t.breathiness, .expressiveness = if (t.expressiveness > 0) t.expressiveness else 1.0 };
+        vt = .{
+            .age = finiteClamp(t.age, -1.0, 1.0, 0.0),
+            .depth = finiteClamp(t.depth, -1.0, 1.0, 0.0),
+            .warmth = finiteClamp(t.warmth, -1.0, 1.0, 0.0),
+            .rasp = finiteClamp(t.rasp, 0.0, 1.0, 0.0),
+            .breathiness = finiteClamp(t.breathiness, 0.0, 1.0, 0.0),
+            .expressiveness = if (std.math.isFinite(t.expressiveness) and t.expressiveness > 0.0) std.math.clamp(t.expressiveness, 0.0, 2.5) else 1.0,
+        };
         vp = .{
-            .speaking_rate = if (t.speaking_rate > 0) t.speaking_rate else 1.0,
-            .pitch_semitones = t.pitch_semitones,
-            .formant_shift = if (t.formant_shift > 0) t.formant_shift else 1.0,
+            .speaking_rate = if (std.math.isFinite(t.speaking_rate) and t.speaking_rate > 0.0) std.math.clamp(t.speaking_rate, 0.4, 2.5) else 1.0,
+            .pitch_semitones = finiteClamp(t.pitch_semitones, -12.0, 12.0, 0.0),
+            .formant_shift = if (std.math.isFinite(t.formant_shift) and t.formant_shift > 0.0) std.math.clamp(t.formant_shift, 0.65, 1.55) else 1.0,
         };
     }
 
@@ -633,6 +668,32 @@ export fn ztts_voice_destroy_v1(voice: ?*VoiceHandle) void {
     cAlloc().destroy(vh);
 }
 
+fn finiteClamp(val: f32, lo: f32, hi: f32, default: f32) f32 {
+    return if (std.math.isFinite(val)) std.math.clamp(val, lo, hi) else default;
+}
+
+fn parseSynthOptions(opts: ?*const SynthOptions) ?tts.SynthOptions {
+    var so = tts.SynthOptions{};
+    if (opts) |o| {
+        if (o.size < @sizeOf(SynthOptions)) return null;
+        so.engine = switch (o.engine) {
+            1 => .kokoro,
+            2 => .vits,
+            3 => .formant,
+            else => .auto,
+        };
+        if (o.locale) |l| so.locale = tts.Locale.parse(std.mem.span(l));
+        if (o.style) |s| so.style = std.mem.span(s);
+        so.speed = if (std.math.isFinite(o.speed) and o.speed > 0.0) std.math.clamp(o.speed, 0.4, 2.5) else 0.0;
+        so.pitch_semitones = finiteClamp(o.pitch_semitones, -12.0, 12.0, 0.0);
+        so.sample_rate = o.sample_rate;
+        if (o.seed != 0) so.seed = o.seed;
+        so.apply_fx = (o.apply_fx != 0);
+        so.strict_markup = (o.strict_markup != 0);
+    }
+    return so;
+}
+
 export fn ztts_synthesize_v1(
     engine: ?*EngineHandle,
     voice: ?*const VoiceHandle,
@@ -648,28 +709,12 @@ export fn ztts_synthesize_v1(
     dst.* = null;
     if (text_len == 0) return .invalid_argument;
 
-    var so = tts.SynthOptions{};
-    if (opts) |o| {
-        if (o.size < @sizeOf(SynthOptions)) return .invalid_argument;
-        so.engine = switch (o.engine) {
-            1 => .kokoro,
-            2 => .vits,
-            3 => .formant,
-            else => .auto,
-        };
-        if (o.locale) |l| so.locale = tts.Locale.parse(std.mem.span(l));
-        if (o.style) |s| so.style = std.mem.span(s);
-        so.speed = o.speed;
-        so.pitch_semitones = o.pitch_semitones;
-        so.sample_rate = o.sample_rate;
-        if (o.seed != 0) so.seed = o.seed;
-        so.apply_fx = (o.apply_fx != 0);
-        so.strict_markup = (o.strict_markup != 0);
-    }
+    const so = parseSynthOptions(opts) orelse return .invalid_argument;
 
     const res = eh.engine.synthesize(&vh.voice, tp[0..text_len], so) catch |err| {
         setLastError(@errorName(err));
         return switch (err) {
+            error.InvalidArgument => .invalid_argument,
             error.TextTooLarge => .text_too_large,
             error.OutOfMemory => .out_of_memory,
             else => .synthesis_failed,
@@ -789,24 +834,7 @@ export fn ztts_synthesize_stream_v1(
     const cb_fn = callback orelse return .invalid_argument;
     if (text_len == 0) return .invalid_argument;
 
-    var so = tts.SynthOptions{};
-    if (opts) |o| {
-        if (o.size < @sizeOf(SynthOptions)) return .invalid_argument;
-        so.engine = switch (o.engine) {
-            1 => .kokoro,
-            2 => .vits,
-            3 => .formant,
-            else => .auto,
-        };
-        if (o.locale) |l| so.locale = tts.Locale.parse(std.mem.span(l));
-        if (o.style) |s| so.style = std.mem.span(s);
-        so.speed = o.speed;
-        so.pitch_semitones = o.pitch_semitones;
-        so.sample_rate = o.sample_rate;
-        if (o.seed != 0) so.seed = o.seed;
-        so.apply_fx = (o.apply_fx != 0);
-        so.strict_markup = (o.strict_markup != 0);
-    }
+    const so = parseSynthOptions(opts) orelse return .invalid_argument;
 
     const Bridge = struct {
         cb: StreamCallbackFn,
@@ -819,7 +847,12 @@ export fn ztts_synthesize_stream_v1(
     var bridge = Bridge{ .cb = cb_fn, .ud = user_data };
     _ = eh.engine.synthesizeStream(&vh.voice, tp[0..text_len], so, @ptrCast(&bridge), Bridge.invoke) catch |err| {
         setLastError(@errorName(err));
-        return .synthesis_failed;
+        return switch (err) {
+            error.InvalidArgument => .invalid_argument,
+            error.TextTooLarge => .text_too_large,
+            error.OutOfMemory => .out_of_memory,
+            else => .synthesis_failed,
+        };
     };
     return .ok;
 }
