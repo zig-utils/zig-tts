@@ -133,6 +133,14 @@ describe('zig-tts Bun FFI', () => {
     const wavStats = analyzeAudioBytes(refWav)
     expect(wavStats.durationSeconds).toBeCloseTo(stats.durationSeconds, 2)
     expect(wavStats.rmsDb).toBeCloseTo(stats.rmsDb, 1)
-    void shimmer
+
+    // Empty-input guards, nearest-voice discovery, and use-after-dispose checks
+    expect(stripMarkup('')).toBe('')
+    expect(analyzePcm(new Float32Array(0), 24000).durationSeconds).toBe(0)
+    const nearest = engine.findSimilar(onyx, 3)
+    expect(nearest.length).toBe(3)
+    expect(nearest[0]!.cosineSimilarity).toBeGreaterThanOrEqual(nearest[1]!.cosineSimilarity)
+    shimmer.dispose()
+    expect(() => shimmer.id).toThrow(/disposed/)
   })
 })

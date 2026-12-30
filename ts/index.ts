@@ -54,6 +54,8 @@ const symbols = {
   ztts_engine_create_v1: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   ztts_engine_has_kokoro_v1: { args: [FFIType.ptr], returns: FFIType.bool },
   ztts_engine_has_vits_v1: { args: [FFIType.ptr], returns: FFIType.bool },
+  ztts_engine_load_kokoro_bytes_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.i32 },
+  ztts_engine_load_vits_bytes_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.i32 },
   ztts_engine_add_lexicon_v1: { args: [FFIType.ptr, FFIType.cstring, FFIType.cstring, FFIType.cstring], returns: FFIType.i32 },
   ztts_engine_load_lexicon_json_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.cstring], returns: FFIType.i32 },
   ztts_engine_destroy_v1: { args: [FFIType.ptr], returns: FFIType.void },
@@ -161,9 +163,18 @@ export interface DialogueTurn {
   text: string
   style?: string
   locale?: 'en' | 'de' | 'fr'
+  speed?: number
+  pitch_semitones?: number
+  seed?: number
   pan?: number
   gain?: number
   pause_after_ms?: number
+}
+
+export interface SimilarVoiceMatch {
+  id: string
+  name: string
+  cosineSimilarity: number
 }
 
 export interface DialogueScript {
@@ -227,6 +238,7 @@ export function resolveAlias(voiceId: string): string {
 }
 
 export function stripMarkup(text: string): string {
+  if (text.length === 0) return ''
   const bytes = new TextEncoder().encode(text)
   const rc = lib.symbols.ztts_strip_markup_v1(ptr(bytes), bytes.length, ptr(outPtr), ptr(outLen))
   if (rc !== 0) throw new TtsError(rc, lastError())
@@ -238,6 +250,9 @@ export function stripMarkup(text: string): string {
 }
 
 export function analyzePcm(samples: Float32Array, sampleRate: number): AudioStats {
+  if (samples.length === 0 || sampleRate <= 0) {
+    return { rmsDb: -100, peakDb: -100, silenceRatio: 1, durationSeconds: 0, clippedSamples: 0 }
+  }
   // Layout of ztts_audio_stats_v1 (32 bytes on 64-bit: u32 size, f32 rms, f32 peak, f32 silence, f64 dur, u64 clipped)
   const buf = new ArrayBuffer(32)
   const dv = new DataView(buf)
@@ -254,6 +269,7 @@ export function analyzePcm(samples: Float32Array, sampleRate: number): AudioStat
 }
 
 export function analyzeAudioBytes(audioBytes: Uint8Array): AudioStats {
+  if (audioBytes.length === 0) throw new TtsError(1, 'Empty audio buffer')
   const buf = new ArrayBuffer(32)
   const dv = new DataView(buf)
   dv.setUint32(0, 32, true)
@@ -306,11 +322,15 @@ export class Voice {
   constructor(handle: number | bigint) {
     this.#handle = handle
   }
-  get handle() {
+  #ensureOpen(): number | bigint {
+    if (!this.#handle) throw new Error('zig-tts: Voice has been disposed')
     return this.#handle
   }
+  get handle() {
+    return this.#ensureOpen()
+  }
   get id(): string {
-    const rc = lib.symbols.ztts_voice_id_v1(this.#handle, ptr(outPtr), ptr(outLen))
+    const rc = lib.symbols.ztts_voice_id_v1(this.#ensureOpen(), ptr(outPtr), ptr(outLen))
     if (rc !== 0) throw new TtsError(rc, lastError())
     const p = Number(outPtr[0]!)
     const len = Number(outLen[0]!)
@@ -443,6 +463,10 @@ export class TtsEngine {
   private constructor(handle: number | bigint) {
     this.#handle = handle
   }
+  #ensureOpen(): number | bigint {
+    if (!this.#handle) throw new Error('zig-tts: TtsEngine has been disposed')
+    return this.#handle
+  }
   static create(opts?: EngineCreateOptions): TtsEngine {
     let optBuf: ArrayBuffer | null = null
     if (opts) {
@@ -463,7 +487,28 @@ export class TtsEngine {
     return lib.symbols.ztts_engine_has_kokoro_v1(this.#handle)
   }
   get hasVits(): boolean {
-    return lib.symbols.ztts_engine_has_vits_v1(this.#handle)
+    return lib.symbols.ztts_engine_has_vits_v1(this.#ensureOpen())
+  }
+  loadKokoroBytes(bytes: Uint8Array): void {
+    if (bytes.length === 0) throw new TtsError(1, 'Empty model buffer')
+    const rc = lib.symbols.ztts_engine_load_kokoro_bytes_v1(this.#ensureOpen(), ptr(bytes), bytes.length)
+    if (rc !== 0) throw new TtsError(rc, lastError())
+  }
+  loadVitsBytes(bytes: Uint8Array): void {
+    if (bytes.length === 0) throw new TtsError(1, 'Empty model buffer')
+    const rc = lib.symbols.ztts_engine_load_vits_bytes_v1(this.#ensureOpen(), ptr(bytes), bytes.length)
+    if (rc !== 0) throw new TtsError(rc, lastError())
+  }
+  findSimilar(voice: Voice, limit = 5): SimilarVoiceMatch[] {
+    const selfId = voice.id
+    const matches: SimilarVoiceMatch[] = []
+    for (const pid of listPresets()) {
+      if (pid.toLowerCase() === selfId.toLowerCase()) continue
+      using cand = this.loadPreset(pid)
+      matches.push({ id: cand.id, name: cand.name, cosineSimilarity: voice.similarityTo(cand) })
+    }
+    matches.sort((a, b) => b.cosineSimilarity - a.cosineSimilarity)
+    return matches.slice(0, Math.max(1, limit))
   }
   addPronunciation(word: string, ipa: string, locale: 'en' | 'de' | 'fr' = 'en'): void {
     const rc = lib.symbols.ztts_engine_add_lexicon_v1(
@@ -492,7 +537,8 @@ export class TtsEngine {
   }
   loadBytes(bytes: Uint8Array | string): Voice {
     const buf = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes
-    const rc = lib.symbols.ztts_voice_load_bytes_v1(this.#handle, ptr(buf), buf.length, ptr(outPtr))
+    if (buf.length === 0) throw new TtsError(1, 'Empty voice buffer')
+    const rc = lib.symbols.ztts_voice_load_bytes_v1(this.#ensureOpen(), ptr(buf), buf.length, ptr(outPtr))
     if (rc !== 0) throw new TtsError(rc, lastError())
     return new Voice(outPtr[0]!)
   }
@@ -606,9 +652,10 @@ export class TtsEngine {
   }
   synthesize(voice: Voice, text: string, opts?: SynthOptions): SynthesizedAudio {
     const bytes = new TextEncoder().encode(text)
+    if (bytes.length === 0) throw new TtsError(1, 'Empty input text')
     const encodedOpts = encodeSynthOptions(opts)
     const rc = lib.symbols.ztts_synthesize_v1(
-      this.#handle,
+      this.#ensureOpen(),
       voice.handle,
       ptr(bytes),
       bytes.length,
@@ -626,6 +673,7 @@ export class TtsEngine {
     opts?: SynthOptions,
   ): void {
     const bytes = new TextEncoder().encode(text)
+    if (bytes.length === 0) throw new TtsError(1, 'Empty input text')
     const encodedOpts = encodeSynthOptions(opts)
     const cb = new JSCallback(
       (samplesPtr: number, sampleCount: number, sampleRate: number, clauseIdx: number, totalClauses: number) => {
@@ -647,7 +695,7 @@ export class TtsEngine {
     )
     try {
       const rc = lib.symbols.ztts_synthesize_stream_v1(
-        this.#handle,
+        this.#ensureOpen(),
         voice.handle,
         ptr(bytes),
         bytes.length,
