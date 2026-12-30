@@ -99,8 +99,15 @@ pub fn main(init: std.process.Init) !void {
             const aligned_len = (len / 4) * 4;
             const floats: []const f32 = std.mem.bytesAsSlice(f32, @as([]align(@alignOf(f32)) const u8, @alignCast(buf[0..aligned_len])));
             const stats = tts.fx.master.analyzePcm(floats, if ((iter & 15) == 0) 0 else 24000);
+            const lip = tts.batch.Pipeline.computeLipSyncEnvelope(floats);
             std.mem.doNotOptimizeAway(stats);
+            std.mem.doNotOptimizeAway(lip);
         }
+        // Fuzz audio container decoder on arbitrary bytes
+        if (tts.fx.master.decodeAudioBytes(init.gpa, buf[0..len])) |dec_val| {
+            var dec = dec_val;
+            dec.deinit(init.gpa);
+        } else |_| {}
     }
 
     std.debug.print("zig-tts fuzz: {d} cases, seed {d}, ok\n", .{ iterations, seed });
